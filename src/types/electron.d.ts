@@ -1,0 +1,134 @@
+import {
+  AggregatedMediaItem,
+  AggregatedSearchResult,
+  AppSettings,
+  CachedMediaItem,
+  DlnaDeviceInfo,
+  FavoriteItem,
+  HistoryItem,
+  MediaPreference,
+  RouteSpeedResult,
+  SourceConfig,
+  StoreSchema,
+  TmdbMetadata,
+  UpdateStatePayload,
+} from './media';
+
+export interface PrismApi {
+  window: {
+    minimize: () => Promise<void>;
+    toggleMaximize: () => Promise<boolean>;
+    isMaximized: () => Promise<boolean>;
+    close: () => Promise<void>;
+    toggleMiniMode: (enable?: boolean) => Promise<boolean>;
+    getMiniMode: () => Promise<boolean>;
+    setFullScreen: (flag: boolean) => Promise<boolean>;
+    onMaximizedChanged: (cb: (isMax: boolean) => void) => () => void;
+    onMiniModeChanged: (cb: (isMini: boolean) => void) => () => void;
+    onBossKey: (cb: () => void) => () => void;
+  };
+  power: {
+    setBlocker: (active: boolean) => Promise<boolean>;
+  };
+  app: {
+    getVersion: () => Promise<string>;
+    getDataDir: () => Promise<string>;
+  };
+  store: {
+    getAll: () => Promise<StoreSchema>;
+    getSettings: () => Promise<AppSettings>;
+    updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+    saveSources: (sources: SourceConfig[]) => Promise<SourceConfig[]>;
+    addSearchHistory: (keyword: string) => Promise<string[]>;
+    clearSearchHistory: () => Promise<string[]>;
+    upsertHistory: (item: HistoryItem) => Promise<HistoryItem[]>;
+    removeHistory: (mediaKey: string) => Promise<HistoryItem[]>;
+    clearHistory: () => Promise<HistoryItem[]>;
+    toggleFavorite: (
+      item: FavoriteItem
+    ) => Promise<{ favorites: FavoriteItem[]; isFavorite: boolean }>;
+    removeFavorite: (mediaKey: string) => Promise<FavoriteItem[]>;
+    clearFavorites: () => Promise<FavoriteItem[]>;
+    getMediaPref: (mediaKey: string) => Promise<MediaPreference>;
+    saveMediaPref: (pref: MediaPreference) => Promise<MediaPreference>;
+    exportBackup: () => Promise<{ ok: boolean; filePath?: string }>;
+    importBackup: () => Promise<{ ok: boolean; data?: StoreSchema; message?: string }>;
+    exportSources: () => Promise<{ ok: boolean; filePath?: string }>;
+    importSources: () => Promise<{
+      ok: boolean;
+      sources?: SourceConfig[];
+      addedCount?: number;
+      message?: string;
+    }>;
+  };
+  sources: {
+    fetchHome: () => Promise<{ items: AggregatedMediaItem[]; failedCount: number }>;
+    search: (keyword: string, filterSourceIds?: string[]) => Promise<AggregatedSearchResult>;
+    fetchDetail: (sourceId: string, vodId: string) => Promise<AggregatedMediaItem | null>;
+    test: (
+      source: SourceConfig
+    ) => Promise<{ ok: boolean; latencyMs: number; count: number; message: string }>;
+    preloadSegment: (url: string) => Promise<{ ok: boolean }>;
+  };
+  speed: {
+    testRoutes: (
+      targets: Array<{ routeId: string; url: string }>
+    ) => Promise<RouteSpeedResult[]>;
+  };
+  tmdb: {
+    scrape: (title: string, year?: string) => Promise<TmdbMetadata | null>;
+  };
+  media: {
+    saveScreenshot: (
+      title: string,
+      dataUrl: string
+    ) => Promise<{ ok: boolean; filePath?: string; message?: string }>;
+    pickLocalVideo: () => Promise<string | null>;
+    pickLocalSubtitle: () => Promise<{ name: string; content: string; ext: string } | null>;
+    readSubtitleFile: (
+      filePath: string
+    ) => Promise<{ name: string; content: string; ext: string } | null>;
+    pickDirectory: (title: string) => Promise<string | null>;
+    openPath: (targetPath: string) => Promise<void>;
+  };
+  dlna: {
+    discover: () => Promise<DlnaDeviceInfo[]>;
+    cast: (
+      deviceId: string,
+      url: string,
+      title: string
+    ) => Promise<{ ok: boolean; message: string }>;
+    stop: (deviceId: string) => Promise<{ ok: boolean }>;
+  };
+  cache: {
+    list: () => Promise<{
+      items: CachedMediaItem[];
+      totalBytes: number;
+      maxBytes: number;
+      cacheDir: string;
+    }>;
+    start: (payload: {
+      title: string;
+      episodeTitle: string;
+      url: string;
+    }) => Promise<CachedMediaItem>;
+    cancel: (id: string) => Promise<boolean>;
+    remove: (id: string) => Promise<boolean>;
+    clear: () => Promise<boolean>;
+    onProgress: (cb: (item: CachedMediaItem) => void) => () => void;
+  };
+  updater: {
+    check: () => Promise<UpdateStatePayload>;
+    getState: () => Promise<UpdateStatePayload>;
+    quitAndInstall: () => Promise<void>;
+    onStatus: (cb: (state: UpdateStatePayload) => void) => () => void;
+  };
+}
+
+declare global {
+  interface Window {
+    prismApi?: PrismApi;
+  }
+}
+
+export {};

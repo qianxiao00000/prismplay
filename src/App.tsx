@@ -1,0 +1,148 @@
+import React, { useEffect, useState } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { Upload } from 'lucide-react';
+import { AppProvider, useApp } from '@/context/AppContext';
+import { TitleBar } from '@/components/TitleBar';
+import { Sidebar } from '@/components/Sidebar';
+import { MiniPlayerBar } from '@/components/MiniPlayerBar';
+import { UpdateBanner } from '@/components/UpdateBanner';
+import { ShortcutOverlay } from '@/components/ShortcutOverlay';
+import { Home } from '@/pages/Home';
+import { Search } from '@/pages/Search';
+import { Detail } from '@/pages/Detail';
+import { Player } from '@/pages/Player';
+import { Library } from '@/pages/Library';
+import { Settings } from '@/pages/Settings';
+
+const AppShell: React.FC = () => {
+  const { setShowShortcuts, playLocalOrUrl, toast, showToast } = useApp();
+  const [draggingOver, setDraggingOver] = useState(false);
+
+  // 全局 ? 键打开快捷键速查浮层
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (e.key === 'Escape') {
+        setShowShortcuts(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setShowShortcuts]);
+
+  // 全局拖拽本地视频文件（mp4/webm/mkv/m3u8）或视频流 URL 直播
+  const handleGlobalDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDraggingOver(false);
+
+    const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
+    if (file) {
+      const lower = file.name.toLowerCase();
+      if (/\.(mp4|webm|mkv|mov|m4v|m3u8|ts)$/i.test(lower)) {
+        const localPath = file.path;
+        if (localPath) {
+          playLocalOrUrl(localPath, file.name.replace(/\.[^.]+$/, ''));
+        } else {
+          const blobUrl = URL.createObjectURL(file);
+          playLocalOrUrl(blobUrl, file.name.replace(/\.[^.]+$/, ''));
+        }
+        return;
+      }
+      if (/\.(srt|vtt|ass|ssa)$/i.test(lower)) {
+        showToast('请在播放画面内拖入字幕文件以挂载外挂字幕', 'info');
+        return;
+      }
+    }
+
+    const droppedText =
+      e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+    if (droppedText && /^https?:\/\//i.test(droppedText.trim())) {
+      playLocalOrUrl(droppedText.trim());
+    }
+  };
+
+  return (
+    <div
+      className="h-screen w-screen flex flex-col bg-[#121214] text-zinc-100 overflow-hidden relative"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!draggingOver) setDraggingOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDraggingOver(false);
+      }}
+      onDrop={handleGlobalDrop}
+    >
+      <TitleBar />
+      <UpdateBanner />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar />
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/search" element={<Search />} />
+            <Route path="/detail" element={<Detail />} />
+            <Route path="/player" element={<Player />} />
+            <Route path="/favorites" element={<Library mode="favorites" />} />
+            <Route path="/history" element={<Library mode="history" />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+      </div>
+
+      <MiniPlayerBar />
+      <ShortcutOverlay />
+
+      {/* 全局拖入视频/流地址半透明指示层 */}
+      {draggingOver && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[90] bg-sky-950/50 backdrop-blur-sm border-2 border-dashed border-sky-400/70 m-3 rounded-2xl flex flex-col items-center justify-center gap-3"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-sky-500/20 text-sky-300 flex items-center justify-center">
+            <Upload className="w-7 h-7" />
+          </div>
+          <div className="text-base font-semibold text-white">松开立即播放</div>
+          <div className="text-xs text-sky-200/80">
+            支持拖入本地视频（MP4 / WebM / MKV / M3U8）或网络视频流 URL
+          </div>
+        </div>
+      )}
+
+      {/* 温和轻提示（绝不弹窗打断） */}
+      {toast && (
+        <div
+          className={`fixed bottom-16 left-1/2 -translate-x-1/2 z-[95] px-4 py-2 rounded-full glass-panel shadow-glass text-xs font-medium border ${
+            toast.type === 'success'
+              ? 'border-emerald-400/40 text-emerald-200'
+              : toast.type === 'warning'
+              ? 'border-amber-400/40 text-amber-200'
+              : 'border-sky-400/35 text-zinc-100'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const App: React.FC = () => {
+  return (
+    <AppProvider>
+      <AppShell />
+    </AppProvider>
+  );
+};
+
+export default App;

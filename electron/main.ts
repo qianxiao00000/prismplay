@@ -1,0 +1,301 @@
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  Menu,
+  nativeImage,
+  powerSaveBlocker,
+  Rectangle,
+  screen,
+  Tray,
+} from 'electron';
+import fs from 'fs';
+import path from 'path';
+import { storeService } from './services/storeService';
+import { registerIpcHandlers } from './ipc/registerHandlers';
+import { updaterService } from './services/updaterService';
+import { dlnaService } from './services/dlnaService';
+
+// 根据设置决定是否关闭硬件解码（需在 app.whenReady 前调用）
+const initialSettings = storeService.getSettings();
+if (!initialSettings.hardwareAcceleration) {
+  app.disableHardwareAcceleration();
+}
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let isMiniMode = false;
+let savedNormalBounds: Rectangle | null = null;
+let wasMaximizedBeforeMini = false;
+let powerBlockerId: number | null = null;
+let currentBossKey = '';
+
+function getIconPath(): string {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'icon.png'),
+    path.join(__dirname, '../build/icon.png'),
+    path.join(app.getAppPath(), 'build/icon.png'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return path.join(__dirname, '../build/icon.png');
+}
+
+function setPowerSaveBlocker(active: boolean): boolean {
+  if (active) {
+    if (powerBlockerId === null || !powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+    }
+    return true;
+  } else {
+    if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerSaveBlocker.stop(powerBlockerId);
+    }
+    powerBlockerId = null;
+    return false;
+  }
+}
+
+function toggleMiniMode(enable?: boolean): boolean {
+  if (!mainWindow) return false;
+  const target = typeof enable === 'boolean' ? enable : !isMiniMode;
+  if (target === isMiniMode) return isMiniMode;
+
+  if (target) {
+    wasMaximizedBeforeMini = mainWindow.isMaximized();
+    if (wasMaximizedBeforeMini) {
+      mainWindow.unmaximize();
+    }
+    if (mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    }
+    savedNormalBounds = mainWindow.getBounds();
+
+    const display = screen.getDisplayMatching(savedNormalBounds);
+    const workArea = display.workArea;
+    const width = 480;
+    const height = 270;
+    const x = Math.round(workArea.x + workArea.width - width - 24);
+    const y = Math.round(workArea.y + workArea.height - height - 24);
+
+    mainWindow.setMinimumSize(320, 180);
+    mainWindow.setAlwaysOnTop(true, 'floating');
+    mainWindow.setBounds({ x, y, width, height }, true);
+    isMiniMode = true;
+  } else {
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setMinimumSize(960, 620);
+    if (savedNormalBounds) {
+      mainWindow.setBounds(savedNormalBounds, true);
+    }
+    if (wasMaximizedBeforeMini) {
+      mainWindow.maximize();
+    }
+    isMiniMode = false;
+  }
+
+  mainWindow.webContents.send('window:miniModeChanged', isMiniMode);
+  return isMiniMode;
+}
+
+function registerBossKey(accelerator: string): boolean {
+  if (currentBossKey) {
+    try {
+      globalShortcut.unregister(currentBossKey);
+    } catch {
+      // ignore
+    }
+    currentBossKey = '';
+  }
+
+  const trimmed = (accelerator || '').trim();
+  if (!trimmed) return false;
+
+  try {
+    const ok = globalShortcut.register(trimmed, () => {
+      if (!mainWindow) return;
+      if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
+        // 一键静音并隐藏窗口
+        mainWindow.webContents.send('window:bossKeyTriggered');
+        mainWindow.hide();
+      } else {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    if (ok) {
+      currentBossKey = trimmed;
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function createTray() {
+  if (tray) return;
+  const iconImg = nativeImage.createFromPath(getIconPath()).resize({ width: 16, height: 16 });
+  tray = new Tray(iconImg);
+  tray.setToolTip('PrismPlay（棱镜）');
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: '显示 PrismPlay',
+      click: () => {
+        if (!mainWindow) return;
+        mainWindow.show();
+        mainWindow.focus();
+      },
+    },
+    {
+      label: '一键静音并隐藏（老板键）',
+      click: () => {
+        if (!mainWindow) return;
+        mainWindow.webContents.send('window:bossKeyTriggered');
+        mainWindow.hide();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '退出 PrismPlay',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(contextMenu);
+  tray.on('click', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible()) {
+      mainWindow.focus();
+    } else {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+function createWindow() {
+  const iconPath = getIconPath();
+
+  const windowOptions: Electron.BrowserWindowConstructorOptions = {
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 620,
+    frame: false,
+    titleBarStyle: 'hidden',
+    backgroundColor: '#121214',
+    icon: iconPath,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: false,
+      sandbox: false,
+    },
+  };
+
+  mainWindow = new BrowserWindow(windowOptions);
+
+  // Windows 11 尝试开启亚克力深色材质（不支持时静默回退至深色半透明底色）
+  if (process.platform === 'win32') {
+    try {
+      (mainWindow as unknown as { setBackgroundMaterial?: (m: string) => void }).setBackgroundMaterial?.(
+        'acrylic'
+      );
+    } catch {
+      // ignore on older Windows
+    }
+  }
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window:maximizedChanged', true);
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window:maximizedChanged', false);
+  });
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && storeService.getSettings().minimizeToTray) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    setPowerSaveBlocker(false);
+    mainWindow = null;
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  // 自动更新静默检查
+  updaterService.init(mainWindow, storeService.getSettings().autoCheckUpdate);
+}
+
+// 单实例锁
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    registerIpcHandlers({
+      getWindow: () => mainWindow,
+      toggleMiniMode,
+      getMiniMode: () => isMiniMode,
+      setPowerSaveBlocker,
+      registerBossKey,
+      forceClose: () => {
+        isQuitting = true;
+        mainWindow?.close();
+        app.quit();
+      },
+    });
+
+    createWindow();
+    createTray();
+    registerBossKey(storeService.getSettings().bossKey);
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    setPowerSaveBlocker(false);
+    dlnaService.destroy();
+  });
+
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

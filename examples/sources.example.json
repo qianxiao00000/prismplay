@@ -1,0 +1,28 @@
+[
+  {
+    "id": "demo-json-api",
+    "name": "示例标准 JSON 片源接口",
+    "type": "json_api",
+    "url": "https://example.com/api.php/provide/vod/",
+    "enabled": false,
+    "headers": {
+      "User-Agent": "PrismPlay/1.0"
+    }
+  },
+  {
+    "id": "demo-m3u-list",
+    "name": "示例公开 M3U 播放列表",
+    "type": "m3u",
+    "url": "https://example.com/playlist.m3u",
+    "enabled": false
+  },
+  {
+    "id": "demo-webdav",
+    "name": "示例个人 WebDAV 影视库",
+    "type": "webdav",
+    "url": "https://dav.example.com/movies/",
+    "username": "your-username",
+    "password": "your-password",
+    "enabled": false
+  }
+]

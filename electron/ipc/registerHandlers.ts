@@ -1,0 +1,269 @@
+import { app, BrowserWindow, ipcMain } from 'electron';
+import {
+  AppSettings,
+  FavoriteItem,
+  HistoryItem,
+  MediaPreference,
+  SourceConfig,
+  storeService,
+} from '../services/storeService';
+import { sourceManager } from '../services/sourceManager';
+import { aggregateSearch, fetchHomeCatalog } from '../services/searchAggregator';
+import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
+import { scrapeTmdbMetadata } from '../services/tmdbService';
+import { dlnaService } from '../services/dlnaService';
+import { cacheService } from '../services/cacheService';
+import {
+  exportJsonDialog,
+  importJsonDialog,
+  openPathInExplorer,
+  pickDirectory,
+  pickLocalSubtitle,
+  pickLocalVideo,
+  readSubtitleFile,
+  saveScreenshot,
+} from '../services/mediaService';
+import { updaterService } from '../services/updaterService';
+
+export interface MainWindowControls {
+  getWindow: () => BrowserWindow | null;
+  toggleMiniMode: (enable?: boolean) => boolean;
+  getMiniMode: () => boolean;
+  setPowerSaveBlocker: (active: boolean) => boolean;
+  registerBossKey: (accelerator: string) => boolean;
+  forceClose: () => void;
+}
+
+export function registerIpcHandlers(controls: MainWindowControls) {
+  // ---- 窗口控制与迷你置顶窗 ----
+  ipcMain.handle('window:minimize', () => {
+    controls.getWindow()?.minimize();
+  });
+
+  ipcMain.handle('window:toggleMaximize', () => {
+    const win = controls.getWindow();
+    if (!win) return false;
+    if (win.isMaximized()) {
+      win.unmaximize();
+      return false;
+    }
+    win.maximize();
+    return true;
+  });
+
+  ipcMain.handle('window:isMaximized', () => {
+    return controls.getWindow()?.isMaximized() ?? false;
+  });
+
+  ipcMain.handle('window:close', () => {
+    const win = controls.getWindow();
+    if (!win) return;
+    if (storeService.getSettings().minimizeToTray) {
+      win.hide();
+    } else {
+      controls.forceClose();
+    }
+  });
+
+  ipcMain.handle('window:toggleMiniMode', (_e, enable?: boolean) => {
+    return controls.toggleMiniMode(enable);
+  });
+
+  ipcMain.handle('window:getMiniMode', () => {
+    return controls.getMiniMode();
+  });
+
+  ipcMain.handle('window:setFullScreen', (_e, flag: boolean) => {
+    const win = controls.getWindow();
+    if (!win) return false;
+    win.setFullScreen(flag);
+    return win.isFullScreen();
+  });
+
+  // ---- 防休眠锁 ----
+  ipcMain.handle('power:setBlocker', (_e, active: boolean) => {
+    return controls.setPowerSaveBlocker(active);
+  });
+
+  // ---- 应用信息 ----
+  ipcMain.handle('app:getVersion', () => app.getVersion());
+  ipcMain.handle('app:getDataDir', () => storeService.getDataDir());
+
+  // ---- 存储（electron-store）----
+  ipcMain.handle('store:getAll', () => storeService.getAll());
+  ipcMain.handle('store:getSettings', () => storeService.getSettings());
+  ipcMain.handle('store:updateSettings', (_e, patch: Partial<AppSettings>) => {
+    const updated = storeService.updateSettings(patch);
+    if (typeof patch.bossKey === 'string') {
+      controls.registerBossKey(updated.bossKey);
+    }
+    return updated;
+  });
+
+  ipcMain.handle('store:saveSources', (_e, sources: SourceConfig[]) => {
+    return storeService.saveSources(sources);
+  });
+
+  ipcMain.handle('store:addSearchHistory', (_e, keyword: string) => {
+    return storeService.addSearchHistory(keyword);
+  });
+
+  ipcMain.handle('store:clearSearchHistory', () => {
+    return storeService.clearSearchHistory();
+  });
+
+  ipcMain.handle('store:upsertHistory', (_e, item: HistoryItem) => {
+    return storeService.upsertHistory(item);
+  });
+
+  ipcMain.handle('store:removeHistory', (_e, mediaKey: string) => {
+    return storeService.removeHistory(mediaKey);
+  });
+
+  ipcMain.handle('store:clearHistory', () => {
+    return storeService.clearHistory();
+  });
+
+  ipcMain.handle('store:toggleFavorite', (_e, item: FavoriteItem) => {
+    return storeService.toggleFavorite(item);
+  });
+
+  ipcMain.handle('store:removeFavorite', (_e, mediaKey: string) => {
+    return storeService.removeFavorite(mediaKey);
+  });
+
+  ipcMain.handle('store:clearFavorites', () => {
+    return storeService.clearFavorites();
+  });
+
+  ipcMain.handle('store:getMediaPref', (_e, mediaKey: string) => {
+    return storeService.getMediaPref(mediaKey);
+  });
+
+  ipcMain.handle('store:saveMediaPref', (_e, pref: MediaPreference) => {
+    return storeService.saveMediaPref(pref);
+  });
+
+  ipcMain.handle('store:exportBackup', async () => {
+    const snapshot = storeService.exportBackup();
+    return exportJsonDialog(controls.getWindow(), `prismplay-backup-${Date.now()}.json`, snapshot);
+  });
+
+  ipcMain.handle('store:importBackup', async () => {
+    const res = await importJsonDialog(controls.getWindow());
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      return { ok: false, message: res.message || '取消导入' };
+    }
+    const next = storeService.importBackup(res.data as Record<string, unknown>);
+    return { ok: true, data: next };
+  });
+
+  ipcMain.handle('store:exportSources', async () => {
+    return exportJsonDialog(
+      controls.getWindow(),
+      `prismplay-sources-${Date.now()}.json`,
+      storeService.getSources()
+    );
+  });
+
+  ipcMain.handle('store:importSources', async () => {
+    const res = await importJsonDialog(controls.getWindow());
+    if (!res.ok || !Array.isArray(res.data)) {
+      return { ok: false, message: res.message || '文件内容不是有效的片源 JSON 数组' };
+    }
+    const incoming = (res.data as Array<Partial<SourceConfig>>)
+      .filter((s) => s && typeof s.name === 'string' && typeof s.url === 'string')
+      .map((s, idx) => ({
+        id: s.id || `src_${Date.now()}_${idx}`,
+        name: s.name!.trim(),
+        type: s.type === 'm3u' || s.type === 'webdav' ? s.type : 'json_api',
+        url: s.url!.trim(),
+        enabled: s.enabled !== false,
+        username: s.username,
+        password: s.password,
+        headers: s.headers,
+        createdAt: Date.now(),
+      })) as SourceConfig[];
+
+    const existing = storeService.getSources();
+    const map = new Map<string, SourceConfig>();
+    existing.forEach((s) => map.set(s.url, s));
+    incoming.forEach((s) => map.set(s.url, s));
+    const merged = Array.from(map.values());
+    storeService.saveSources(merged);
+    return { ok: true, sources: merged, addedCount: incoming.length };
+  });
+
+  // ---- 片源网络请求、搜索与测速（主进程执行，无 CORS 限制）----
+  ipcMain.handle('sources:fetchHome', async () => {
+    return fetchHomeCatalog(storeService.getSources());
+  });
+
+  ipcMain.handle(
+    'sources:search',
+    async (_e, keyword: string, filterSourceIds?: string[]) => {
+      return aggregateSearch(storeService.getSources(), keyword, filterSourceIds);
+    }
+  );
+
+  ipcMain.handle('sources:fetchDetail', async (_e, sourceId: string, vodId: string) => {
+    const source = storeService.getSources().find((s) => s.id === sourceId);
+    if (!source) return null;
+    return sourceManager.fetchDetail(source, vodId);
+  });
+
+  ipcMain.handle('sources:test', async (_e, source: SourceConfig) => {
+    return sourceManager.testSource(source);
+  });
+
+  ipcMain.handle('sources:preloadSegment', async (_e, url: string) => {
+    return sourceManager.preloadNextEpisodeSegment(url);
+  });
+
+  ipcMain.handle('speed:testRoutes', async (_e, targets: RouteSpeedTarget[]) => {
+    return testRoutesSpeed(targets);
+  });
+
+  // ---- TMDB 元数据刮削 ----
+  ipcMain.handle('tmdb:scrape', async (_e, title: string, year?: string) => {
+    return scrapeTmdbMetadata(title, year);
+  });
+
+  // ---- 截图与本地文件选择 ----
+  ipcMain.handle('media:saveScreenshot', (_e, title: string, dataUrl: string) => {
+    return saveScreenshot(title, dataUrl);
+  });
+
+  ipcMain.handle('media:pickLocalVideo', () => pickLocalVideo(controls.getWindow()));
+  ipcMain.handle('media:pickLocalSubtitle', () => pickLocalSubtitle(controls.getWindow()));
+  ipcMain.handle('media:readSubtitleFile', (_e, filePath: string) => readSubtitleFile(filePath));
+  ipcMain.handle('media:pickDirectory', (_e, title: string) =>
+    pickDirectory(controls.getWindow(), title)
+  );
+  ipcMain.handle('media:openPath', (_e, targetPath: string) => {
+    openPathInExplorer(targetPath);
+  });
+
+  // ---- 局域网 DLNA 投屏 ----
+  ipcMain.handle('dlna:discover', () => dlnaService.discover());
+  ipcMain.handle('dlna:cast', (_e, deviceId: string, url: string, title: string) =>
+    dlnaService.cast(deviceId, url, title)
+  );
+  ipcMain.handle('dlna:stop', (_e, deviceId: string) => dlnaService.stop(deviceId));
+
+  // ---- 离线缓存 ----
+  ipcMain.handle('cache:list', () => cacheService.list());
+  ipcMain.handle(
+    'cache:start',
+    (_e, payload: { title: string; episodeTitle: string; url: string }) =>
+      cacheService.startDownload(controls.getWindow(), payload)
+  );
+  ipcMain.handle('cache:cancel', (_e, id: string) => cacheService.cancel(id));
+  ipcMain.handle('cache:remove', (_e, id: string) => cacheService.remove(id));
+  ipcMain.handle('cache:clear', () => cacheService.clearAll());
+
+  // ---- App 内自动更新 ----
+  ipcMain.handle('updater:check', () => updaterService.checkForUpdates(false));
+  ipcMain.handle('updater:getState', () => updaterService.getState());
+  ipcMain.handle('updater:quitAndInstall', () => updaterService.quitAndInstall());
+}

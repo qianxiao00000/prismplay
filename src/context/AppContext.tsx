@@ -1,0 +1,368 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  ActivePlaybackSession,
+  AggregatedMediaItem,
+  AppSettings,
+  FavoriteItem,
+  HistoryItem,
+  SourceConfig,
+  UpdateStatePayload,
+} from '@/types/media';
+import { toLocalFileUrl } from '@/utils/format';
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  type?: 'info' | 'success' | 'warning';
+}
+
+interface AppContextValue {
+  ready: boolean;
+  appVersion: string;
+  dataDir: string;
+  sources: SourceConfig[];
+  history: HistoryItem[];
+  favorites: FavoriteItem[];
+  searchHistory: string[];
+  settings: AppSettings;
+  selectedSourceIds: string[];
+  setSelectedSourceIds: React.Dispatch<React.SetStateAction<string[]>>;
+  isMaximized: boolean;
+  isMiniMode: boolean;
+  showShortcuts: boolean;
+  setShowShortcuts: React.Dispatch<React.SetStateAction<boolean>>;
+  updateState: UpdateStatePayload;
+  dismissUpdateBanner: boolean;
+  setDismissUpdateBanner: React.Dispatch<React.SetStateAction<boolean>>;
+  activePlayback: ActivePlaybackSession | null;
+  setActivePlayback: React.Dispatch<React.SetStateAction<ActivePlaybackSession | null>>;
+  selectedDetailMedia: AggregatedMediaItem | null;
+  setSelectedDetailMedia: React.Dispatch<React.SetStateAction<AggregatedMediaItem | null>>;
+  toast: ToastMessage | null;
+  showToast: (text: string, type?: ToastMessage['type']) => void;
+  refreshStore: () => Promise<void>;
+  saveSources: (next: SourceConfig[]) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  addSearchHistory: (keyword: string) => Promise<void>;
+  clearSearchHistory: () => Promise<void>;
+  upsertHistory: (item: HistoryItem) => Promise<void>;
+  removeHistory: (mediaKey: string) => Promise<void>;
+  clearHistory: () => Promise<void>;
+  toggleFavorite: (item: FavoriteItem) => Promise<boolean>;
+  removeFavorite: (mediaKey: string) => Promise<void>;
+  clearFavorites: () => Promise<void>;
+  openDetail: (media: AggregatedMediaItem) => void;
+  openPlayer: (session: ActivePlaybackSession) => void;
+  playLocalOrUrl: (target: string, displayName?: string) => void;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  hardwareAcceleration: true,
+  tmdbApiKey: '',
+  bossKey: 'Alt+B',
+  minimizeToTray: true,
+  customDataDir: '',
+  cacheDir: '',
+  maxCacheSizeGB: 10,
+  autoCheckUpdate: true,
+  defaultPlaybackRate: 1,
+  autoSkipIntroOutro: false,
+};
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const navigate = useNavigate();
+
+  const [ready, setReady] = useState(false);
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [dataDir, setDataDir] = useState('');
+  const [sources, setSources] = useState<SourceConfig[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [isMiniMode, setIsMiniMode] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateStatePayload>({ status: 'idle' });
+  const [dismissUpdateBanner, setDismissUpdateBanner] = useState(false);
+  const [activePlayback, setActivePlayback] = useState<ActivePlaybackSession | null>(null);
+  const [selectedDetailMedia, setSelectedDetailMedia] = useState<AggregatedMediaItem | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const showToast = useCallback((text: string, type: ToastMessage['type'] = 'info') => {
+    const id = Date.now();
+    setToast({ id, text, type });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 3200);
+  }, []);
+
+  const refreshStore = useCallback(async () => {
+    const api = window.prismApi;
+    if (!api) {
+      setReady(true);
+      return;
+    }
+    const [all, ver, dir, isMax, mini, upd] = await Promise.all([
+      api.store.getAll(),
+      api.app.getVersion(),
+      api.app.getDataDir(),
+      api.window.isMaximized(),
+      api.window.getMiniMode(),
+      api.updater.getState(),
+    ]);
+    setSources(all.sources || []);
+    setHistory(all.history || []);
+    setFavorites(all.favorites || []);
+    setSearchHistory(all.searchHistory || []);
+    setSettings({ ...DEFAULT_SETTINGS, ...(all.settings || {}) });
+    setAppVersion(ver);
+    setDataDir(dir);
+    setIsMaximized(isMax);
+    setIsMiniMode(mini);
+    setUpdateState(upd);
+    setReady(true);
+  }, []);
+
+  useEffect(() => {
+    void refreshStore();
+    const api = window.prismApi;
+    if (!api) return;
+
+    const unsubMax = api.window.onMaximizedChanged((val) => setIsMaximized(val));
+    const unsubMini = api.window.onMiniModeChanged((val) => setIsMiniMode(val));
+    const unsubUpdater = api.updater.onStatus((state) => {
+      setUpdateState(state);
+      if (state.status === 'available' || state.status === 'downloaded') {
+        setDismissUpdateBanner(false);
+      }
+    });
+
+    return () => {
+      unsubMax();
+      unsubMini();
+      unsubUpdater();
+    };
+  }, [refreshStore]);
+
+  const saveSources = useCallback(async (next: SourceConfig[]) => {
+    setSources(next);
+    if (window.prismApi) {
+      await window.prismApi.store.saveSources(next);
+    }
+  }, []);
+
+  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    if (window.prismApi) {
+      const updated = await window.prismApi.store.updateSettings(patch);
+      setSettings(updated);
+      const dir = await window.prismApi.app.getDataDir();
+      setDataDir(dir);
+      return updated;
+    }
+    const merged = { ...settings, ...patch };
+    setSettings(merged);
+    return merged;
+  }, [settings]);
+
+  const addSearchHistory = useCallback(async (keyword: string) => {
+    const trimmed = keyword.trim();
+    if (!trimmed) return;
+    if (window.prismApi) {
+      const next = await window.prismApi.store.addSearchHistory(trimmed);
+      setSearchHistory(next);
+    } else {
+      setSearchHistory((prev) => [trimmed, ...prev.filter((k) => k !== trimmed)].slice(0, 5));
+    }
+  }, []);
+
+  const clearSearchHistory = useCallback(async () => {
+    if (window.prismApi) {
+      const next = await window.prismApi.store.clearSearchHistory();
+      setSearchHistory(next);
+    } else {
+      setSearchHistory([]);
+    }
+  }, []);
+
+  const upsertHistory = useCallback(async (item: HistoryItem) => {
+    if (window.prismApi) {
+      const next = await window.prismApi.store.upsertHistory(item);
+      setHistory(next);
+    } else {
+      setHistory((prev) => [item, ...prev.filter((h) => h.mediaKey !== item.mediaKey)]);
+    }
+  }, []);
+
+  const removeHistory = useCallback(async (mediaKey: string) => {
+    if (window.prismApi) {
+      const next = await window.prismApi.store.removeHistory(mediaKey);
+      setHistory(next);
+    } else {
+      setHistory((prev) => prev.filter((h) => h.mediaKey !== mediaKey));
+    }
+  }, []);
+
+  const clearHistory = useCallback(async () => {
+    if (window.prismApi) {
+      const next = await window.prismApi.store.clearHistory();
+      setHistory(next);
+    } else {
+      setHistory([]);
+    }
+  }, []);
+
+  const toggleFavorite = useCallback(async (item: FavoriteItem) => {
+    if (window.prismApi) {
+      const res = await window.prismApi.store.toggleFavorite(item);
+      setFavorites(res.favorites);
+      return res.isFavorite;
+    }
+    let added = false;
+    setFavorites((prev) => {
+      const exists = prev.some((f) => f.mediaKey === item.mediaKey);
+      added = !exists;
+      return exists ? prev.filter((f) => f.mediaKey !== item.mediaKey) : [item, ...prev];
+    });
+    return added;
+  }, []);
+
+  const removeFavorite = useCallback(async (mediaKey: string) => {
+    if (window.prismApi) {
+      const next = await window.prismApi.store.removeFavorite(mediaKey);
+      setFavorites(next);
+    } else {
+      setFavorites((prev) => prev.filter((f) => f.mediaKey !== mediaKey));
+    }
+  }, []);
+
+  const clearFavorites = useCallback(async () => {
+    if (window.prismApi) {
+      const next = await window.prismApi.store.clearFavorites();
+      setFavorites(next);
+    } else {
+      setFavorites([]);
+    }
+  }, []);
+
+  const openDetail = useCallback(
+    (media: AggregatedMediaItem) => {
+      setSelectedDetailMedia(media);
+      navigate('/detail');
+    },
+    [navigate]
+  );
+
+  const openPlayer = useCallback(
+    (session: ActivePlaybackSession) => {
+      setActivePlayback(session);
+      navigate('/player');
+    },
+    [navigate]
+  );
+
+  const playLocalOrUrl = useCallback(
+    (target: string, displayName?: string) => {
+      const trimmed = target.trim();
+      if (!trimmed) return;
+      const isRemote = /^https?:\/\//i.test(trimmed);
+      const streamUrl = isRemote ? trimmed : toLocalFileUrl(trimmed);
+      const rawName =
+        displayName ||
+        trimmed
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/\?.*$/, '')
+          .replace(/\.[^.]+$/, '') ||
+        '本地直播视频';
+
+      const mediaKey = `direct_${rawName}_${trimmed.length}`;
+      const session: ActivePlaybackSession = {
+        mediaKey,
+        title: rawName,
+        sourceId: isRemote ? 'direct-url' : 'local-file',
+        sourceName: isRemote ? '直链流媒体' : '本地文件',
+        vodId: mediaKey,
+        routes: [
+          {
+            id: `${mediaKey}__route0`,
+            sourceId: isRemote ? 'direct-url' : 'local-file',
+            sourceName: isRemote ? '直链流媒体' : '本地文件',
+            routeName: isRemote ? '网络直链' : '本地磁盘',
+            episodes: [
+              {
+                id: `${mediaKey}_ep0`,
+                title: rawName,
+                url: streamUrl,
+                episodeNumber: 1,
+                index: 0,
+              },
+            ],
+          },
+        ],
+        routeIndex: 0,
+        episodeIndex: 0,
+        resumeTime: 0,
+        isLocal: !isRemote,
+      };
+      openPlayer(session);
+    },
+    [openPlayer]
+  );
+
+  return (
+    <AppContext.Provider
+      value={{
+        ready,
+        appVersion,
+        dataDir,
+        sources,
+        history,
+        favorites,
+        searchHistory,
+        settings,
+        selectedSourceIds,
+        setSelectedSourceIds,
+        isMaximized,
+        isMiniMode,
+        showShortcuts,
+        setShowShortcuts,
+        updateState,
+        dismissUpdateBanner,
+        setDismissUpdateBanner,
+        activePlayback,
+        setActivePlayback,
+        selectedDetailMedia,
+        setSelectedDetailMedia,
+        toast,
+        showToast,
+        refreshStore,
+        saveSources,
+        updateSettings,
+        addSearchHistory,
+        clearSearchHistory,
+        upsertHistory,
+        removeHistory,
+        clearHistory,
+        toggleFavorite,
+        removeFavorite,
+        clearFavorites,
+        openDetail,
+        openPlayer,
+        playLocalOrUrl,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp 必须在 AppProvider 内部使用');
+  return ctx;
+}
