@@ -200,6 +200,7 @@ function createWindow() {
       nodeIntegration: false,
       webSecurity: false,
       sandbox: false,
+      webviewTag: true,
     },
   };
 

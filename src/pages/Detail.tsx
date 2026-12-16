@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   Film,
+  Globe,
   Heart,
   Play,
   RefreshCw,
@@ -32,6 +33,7 @@ export const Detail: React.FC = () => {
   const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
   const [speedMap, setSpeedMap] = useState<Record<string, RouteSpeedResult>>({});
   const [testingSpeed, setTestingSpeed] = useState(false);
+  const [webFallbackHint, setWebFallbackHint] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedDetailMedia) {
@@ -42,20 +44,40 @@ export const Detail: React.FC = () => {
     setSelectedRouteIdx(0);
     setTmdb(null);
     setSpeedMap({});
+    setWebFallbackHint(null);
 
-    // 如果线路尚未带剧集详情，主动补拉主源详情
+    // 如果线路尚未带剧集详情，主动补拉主源详情或尝试标准 HTML5 <video>/<source> 识别
     if (selectedDetailMedia.routes.length === 0 && window.prismApi) {
-      void window.prismApi.sources
-        .fetchDetail(selectedDetailMedia.sourceId, selectedDetailMedia.vodId)
-        .then((detail) => {
-          if (detail && detail.routes.length > 0) {
-            setSelectedDetailMedia({
-              ...selectedDetailMedia,
-              ...detail,
-              routes: detail.routes,
-            });
-          }
-        });
+      if (selectedDetailMedia.detailUrl) {
+        void window.prismApi.sources
+          .parseCustomDetail(selectedDetailMedia.sourceId, selectedDetailMedia.detailUrl)
+          .then((res) => {
+            if (res?.item && res.item.routes.length > 0) {
+              setSelectedDetailMedia({
+                ...selectedDetailMedia,
+                ...res.item,
+                routes: res.item.routes,
+                fallbackToWebView: false,
+              });
+            } else if (res?.fallbackToWebView) {
+              setWebFallbackHint(
+                res.message || '未检测到标准 HTML5 媒体标签，建议切换至内置浏览器查看'
+              );
+            }
+          });
+      } else {
+        void window.prismApi.sources
+          .fetchDetail(selectedDetailMedia.sourceId, selectedDetailMedia.vodId)
+          .then((detail) => {
+            if (detail && detail.routes.length > 0) {
+              setSelectedDetailMedia({
+                ...selectedDetailMedia,
+                ...detail,
+                routes: detail.routes,
+              });
+            }
+          });
+      }
     }
 
     // 异步提取海报主色调渲染详情页顶部低饱和度径向渐变光晕
@@ -242,25 +264,47 @@ export const Detail: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => {
-                  if (historyRecord) {
-                    const rIdx = Math.max(
-                      0,
-                      routes.findIndex((r) => r.id === historyRecord.routeId)
-                    );
-                    launchPlay(rIdx, historyRecord.episodeIndex, historyRecord.currentTime);
-                  } else {
-                    launchPlay(selectedRouteIdx, 0, 0);
+              {routes.length > 0 ? (
+                <button
+                  onClick={() => {
+                    if (historyRecord) {
+                      const rIdx = Math.max(
+                        0,
+                        routes.findIndex((r) => r.id === historyRecord.routeId)
+                      );
+                      launchPlay(rIdx, historyRecord.episodeIndex, historyRecord.currentTime);
+                    } else {
+                      launchPlay(selectedRouteIdx, 0, 0);
+                    }
+                  }}
+                  className="h-10 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-sm font-semibold flex items-center gap-2 shadow-glow transition-all"
+                >
+                  <Play className="w-4 h-4 fill-white" />
+                  {historyRecord
+                    ? `继续播放 · ${historyRecord.episodeTitle}`
+                    : '立即播放'}
+                </button>
+              ) : null}
+
+              {selectedDetailMedia.detailUrl && (
+                <button
+                  onClick={() =>
+                    navigate(
+                      `/web?url=${encodeURIComponent(
+                        selectedDetailMedia.detailUrl!
+                      )}&title=${encodeURIComponent(selectedDetailMedia.title)}`
+                    )
                   }
-                }}
-                className="h-10 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-sm font-semibold flex items-center gap-2 shadow-glow transition-all"
-              >
-                <Play className="w-4 h-4 fill-white" />
-                {historyRecord
-                  ? `继续播放 · ${historyRecord.episodeTitle}`
-                  : '立即播放'}
-              </button>
+                  className={`h-10 px-5 rounded-xl text-sm font-medium flex items-center gap-2 transition-all ${
+                    routes.length === 0
+                      ? 'bg-sky-500 hover:bg-sky-400 text-white shadow-glow'
+                      : 'bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-zinc-100'
+                  }`}
+                >
+                  <Globe className="w-4 h-4" />
+                  在内置浏览器（WebView）中打开
+                </button>
+              )}
 
               <button
                 onClick={async () => {
@@ -292,7 +336,34 @@ export const Detail: React.FC = () => {
           </div>
         </div>
 
+        {/* 无法识别标准媒体标签时的柔和提示与 WebView 兜底 */}
+        {routes.length === 0 && selectedDetailMedia.detailUrl && (
+          <section className="p-5 rounded-2xl glass-panel flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-zinc-100">未检测到标准 HTML5 媒体直链</div>
+              <p className="text-xs text-zinc-400">
+                {webFallbackHint ||
+                  '当前页面可能采用网页内置播放器或需要正常页面交互，请直接切换内置浏览器浏览与观看。'}
+              </p>
+            </div>
+            <button
+              onClick={() =>
+                navigate(
+                  `/web?url=${encodeURIComponent(
+                    selectedDetailMedia.detailUrl!
+                  )}&title=${encodeURIComponent(selectedDetailMedia.title)}`
+                )
+              }
+              className="h-9 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-medium flex items-center gap-1.5 shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              切换内置浏览器查看
+            </button>
+          </section>
+        )}
+
         {/* 线路选择与实时测速 */}
+        {routes.length > 0 && (
         <section className="p-5 rounded-2xl glass-panel space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -363,6 +434,7 @@ export const Detail: React.FC = () => {
             })}
           </div>
         </section>
+        )}
 
         {/* TMDB 演员表（若已配置 TMDB Key 并刮削成功） */}
         {tmdb && tmdb.cast.length > 0 && (

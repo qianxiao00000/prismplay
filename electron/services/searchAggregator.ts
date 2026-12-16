@@ -25,6 +25,8 @@ export interface AggregatedMediaItem {
   overview?: string;
   actors?: string;
   director?: string;
+  detailUrl?: string;
+  fallbackToWebView?: boolean;
   sourceId: string;
   sourceName: string;
   vodId: string;
@@ -85,11 +87,14 @@ export async function aggregateSearch(
   const settled = await runWithConcurrency(activeSources, 5, async (source) => {
     try {
       const rawItems = await sourceManager.searchSource(source, keyword.trim(), 4000);
-      // 对 M3U / WebDAV 等本地全量片源执行简繁模糊过滤
-      const filtered =
-        source.type === 'json_api'
-          ? rawItems
-          : rawItems.filter((item) => normalizeTitleKey(item.title).includes(simpKeyword));
+      // 对 M3U / WebDAV 或未配置搜索模板的自定义源执行简繁模糊过滤
+      const needsLocalFilter =
+        source.type === 'm3u' ||
+        source.type === 'webdav' ||
+        (source.type === 'custom_web' && !source.searchUrlTemplate?.trim());
+      const filtered = needsLocalFilter
+        ? rawItems.filter((item) => normalizeTitleKey(item.title).includes(simpKeyword))
+        : rawItems;
       return { ok: true as const, source, items: filtered };
     } catch (err) {
       failedSources.push({
@@ -124,6 +129,8 @@ export async function aggregateSearch(
           overview: item.overview,
           actors: item.actors,
           director: item.director,
+          detailUrl: item.detailUrl,
+          fallbackToWebView: item.fallbackToWebView,
           sourceId: item.sourceId,
           sourceName: item.sourceName,
           vodId: item.vodId,
@@ -136,6 +143,10 @@ export async function aggregateSearch(
         if (!existing.year && item.year) existing.year = item.year;
         if (!existing.actors && item.actors) existing.actors = item.actors;
         if (!existing.director && item.director) existing.director = item.director;
+        if (!existing.detailUrl && item.detailUrl) existing.detailUrl = item.detailUrl;
+        if (existing.routes.length > 0 || item.routes.length > 0) {
+          existing.fallbackToWebView = false;
+        }
         if (!existing.sourceNames.includes(item.sourceName)) {
           existing.sourceNames.push(item.sourceName);
         }
@@ -163,7 +174,8 @@ export async function aggregateSearch(
 export async function fetchHomeCatalog(
   sources: SourceConfig[]
 ): Promise<{ items: AggregatedMediaItem[]; failedCount: number }> {
-  const enabled = sources.filter((s) => s.enabled);
+  // 角色为「仅参与搜索」的源不在首页拉取主站展示内容
+  const enabled = sources.filter((s) => s.enabled && s.role !== 'search_only');
   if (enabled.length === 0) return { items: [], failedCount: 0 };
 
   let failedCount = 0;
@@ -195,6 +207,8 @@ export async function fetchHomeCatalog(
           overview: item.overview,
           actors: item.actors,
           director: item.director,
+          detailUrl: item.detailUrl,
+          fallbackToWebView: item.fallbackToWebView,
           sourceId: item.sourceId,
           sourceName: item.sourceName,
           vodId: item.vodId,
@@ -203,6 +217,10 @@ export async function fetchHomeCatalog(
         });
       } else {
         if (!existing.poster && item.poster) existing.poster = item.poster;
+        if (!existing.detailUrl && item.detailUrl) existing.detailUrl = item.detailUrl;
+        if (existing.routes.length > 0 || item.routes.length > 0) {
+          existing.fallbackToWebView = false;
+        }
         if (!existing.sourceNames.includes(item.sourceName)) {
           existing.sourceNames.push(item.sourceName);
         }

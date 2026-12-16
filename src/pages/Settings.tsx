@@ -1,27 +1,51 @@
 import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   Cloud,
   Cpu,
   Download,
+  FileCode2,
   FolderOpen,
+  Globe,
   HardDrive,
   Info,
   Play,
   Plus,
   RefreshCw,
   Server,
+  ShieldAlert,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { CachedMediaItem, SourceConfig, SourceType } from '@/types/media';
+import {
+  CachedMediaItem,
+  CustomParseRules,
+  SourceConfig,
+  SourceHealthCheckItem,
+  SourceRole,
+  SourceType,
+} from '@/types/media';
 import { formatBytes } from '@/utils/format';
+import { BatchImportModal } from '@/components/settings/BatchImportModal';
+import { SourceRuleEditor } from '@/components/settings/SourceRuleEditor';
+
+const EMPTY_RULES: CustomParseRules = {
+  mode: 'auto',
+  listSelector: '',
+  titleSelector: '',
+  coverSelector: '',
+  linkSelector: '',
+  nextPageSelector: '',
+  mediaUrlField: '',
+};
 
 export const Settings: React.FC = () => {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const initialTab = (searchParams.get('tab') as 'sources' | 'general' | 'storage' | 'about') || 'sources';
+  const initialTab =
+    (searchParams.get('tab') as 'sources' | 'general' | 'storage' | 'about') || 'sources';
   const preset = searchParams.get('preset');
 
   const {
@@ -42,11 +66,22 @@ export const Settings: React.FC = () => {
   // 新增/编辑片源表单
   const [editingId, setEditingId] = useState<string | null>(null);
   const [srcName, setSrcName] = useState('');
-  const [srcType, setSrcType] = useState<SourceType>(preset === 'webdav' ? 'webdav' : 'json_api');
+  const [srcType, setSrcType] = useState<SourceType>(
+    preset === 'webdav' ? 'webdav' : preset === 'custom' ? 'custom_web' : 'custom_web'
+  );
+  const [srcRole, setSrcRole] = useState<SourceRole>('main');
   const [srcUrl, setSrcUrl] = useState('');
+  const [srcSearchTpl, setSrcSearchTpl] = useState('');
+  const [srcRules, setSrcRules] = useState<CustomParseRules>(EMPTY_RULES);
+  const [rulesExpanded, setRulesExpanded] = useState(false);
   const [srcUser, setSrcUser] = useState('');
   const [srcPass, setSrcPass] = useState('');
   const [testingId, setTestingId] = useState<string | null>(null);
+
+  // 批量导入与一键检测清理无效源
+  const [showBatchModal, setShowBatchModal] = useState(false);
+  const [batchChecking, setBatchChecking] = useState(false);
+  const [healthMap, setHealthMap] = useState<Record<string, SourceHealthCheckItem>>({});
 
   // 设置草稿
   const [tmdbKey, setTmdbKey] = useState(settings.tmdbApiKey);
@@ -85,8 +120,12 @@ export const Settings: React.FC = () => {
   const resetForm = () => {
     setEditingId(null);
     setSrcName('');
-    setSrcType('json_api');
+    setSrcType('custom_web');
+    setSrcRole('main');
     setSrcUrl('');
+    setSrcSearchTpl('');
+    setSrcRules(EMPTY_RULES);
+    setRulesExpanded(false);
     setSrcUser('');
     setSrcPass('');
   };
@@ -94,16 +133,36 @@ export const Settings: React.FC = () => {
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!srcName.trim() || !srcUrl.trim()) {
-      showToast('请填写片源名称和地址', 'warning');
+      showToast('请填写片源名称和入口地址', 'warning');
       return;
     }
+
+    const normalizedUrl = /^https?:\/\//i.test(srcUrl.trim())
+      ? srcUrl.trim()
+      : `https://${srcUrl.trim()}`;
+
+    const cleanRules: CustomParseRules | undefined =
+      srcType === 'custom_web'
+        ? {
+            mode: srcRules.mode || 'auto',
+            listSelector: srcRules.listSelector?.trim() || undefined,
+            titleSelector: srcRules.titleSelector?.trim() || undefined,
+            coverSelector: srcRules.coverSelector?.trim() || undefined,
+            linkSelector: srcRules.linkSelector?.trim() || undefined,
+            nextPageSelector: srcRules.nextPageSelector?.trim() || undefined,
+            mediaUrlField: srcRules.mediaUrlField?.trim() || undefined,
+          }
+        : undefined;
 
     const payload: SourceConfig = {
       id: editingId || `src_${Date.now()}`,
       name: srcName.trim(),
       type: srcType,
-      url: srcUrl.trim(),
+      url: normalizedUrl,
       enabled: true,
+      role: srcRole,
+      searchUrlTemplate: srcSearchTpl.trim() || undefined,
+      parseRules: cleanRules,
       username: srcType === 'webdav' ? srcUser.trim() || undefined : undefined,
       password: srcType === 'webdav' ? srcPass || undefined : undefined,
       createdAt: Date.now(),
@@ -122,7 +181,18 @@ export const Settings: React.FC = () => {
     setEditingId(src.id);
     setSrcName(src.name);
     setSrcType(src.type);
+    setSrcRole(src.role || 'main');
     setSrcUrl(src.url);
+    setSrcSearchTpl(src.searchUrlTemplate || '');
+    setSrcRules({ ...EMPTY_RULES, ...(src.parseRules || {}) });
+    setRulesExpanded(
+      Boolean(
+        src.searchUrlTemplate ||
+          src.parseRules?.listSelector ||
+          src.parseRules?.titleSelector ||
+          (src.parseRules?.mode && src.parseRules.mode !== 'auto')
+      )
+    );
     setSrcUser(src.username || '');
     setSrcPass(src.password || '');
   };
@@ -141,12 +211,63 @@ export const Settings: React.FC = () => {
     }
   };
 
+  const handleBatchImport = async (incoming: SourceConfig[]) => {
+    const map = new Map<string, SourceConfig>();
+    sources.forEach((s) => map.set(s.url, s));
+    incoming.forEach((s) => map.set(s.url, s));
+    const merged = Array.from(map.values());
+    await saveSources(merged);
+    showToast(`已批量导入 ${incoming.length} 条配置源`, 'success');
+  };
+
+  const handleBatchHealthCheck = async () => {
+    if (sources.length === 0 || !window.prismApi) return;
+    setBatchChecking(true);
+    try {
+      const results = await window.prismApi.sources.batchCheck(sources);
+      const nextMap: Record<string, SourceHealthCheckItem> = {};
+      results.forEach((r) => {
+        nextMap[r.id] = r;
+      });
+      setHealthMap(nextMap);
+      const invalidCount = results.filter((r) => !r.ok).length;
+      showToast(
+        invalidCount > 0
+          ? `检测完成：发现 ${invalidCount} 个无法连通的源，可一键清理`
+          : '检测完成：全部片源均可正常连通',
+        invalidCount > 0 ? 'warning' : 'success'
+      );
+    } finally {
+      setBatchChecking(false);
+    }
+  };
+
+  const invalidSourceIds = Object.values(healthMap)
+    .filter((item) => !item.ok)
+    .map((item) => item.id);
+
+  const handleCleanInvalidSources = async () => {
+    if (invalidSourceIds.length === 0) return;
+    const invalidSet = new Set(invalidSourceIds);
+    const remaining = sources.filter((s) => !invalidSet.has(s.id));
+    await saveSources(remaining);
+    setHealthMap({});
+    showToast(`已一键清理 ${invalidSourceIds.length} 个无效片源`, 'info');
+  };
+
+  const typeBadgeLabel = (t: SourceType) => {
+    if (t === 'custom_web') return '自定义网页';
+    if (t === 'json_api') return 'JSON API';
+    if (t === 'm3u') return 'M3U';
+    return 'WebDAV';
+  };
+
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-5">
+    <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
       <div className="max-w-5xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-lg font-semibold text-zinc-100">设置与配置中心</h1>
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
             {[
               { id: 'sources', label: '片源池管理', icon: Server },
               { id: 'general', label: '播放与桌面', icon: Cpu },
@@ -173,20 +294,31 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
-        {/* Tab 1: 多片源配置池（零硬编码） */}
+        {/* Tab 1: 多片源配置池（标准协议 + 通用自定义配置源，零硬编码） */}
         {tab === 'sources' && (
           <div className="space-y-5">
-            <form onSubmit={(e) => void handleSaveSource(e)} className="p-5 rounded-2xl glass-panel space-y-4">
-              <div className="flex items-center justify-between">
+            <form
+              onSubmit={(e) => void handleSaveSource(e)}
+              className="p-4 sm:p-5 rounded-2xl glass-panel space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-semibold text-zinc-100">
-                    {editingId ? '编辑片源' : '添加新片源'}
+                    {editingId ? '编辑片源与规则' : '添加片源 / 自定义配置源'}
                   </h2>
                   <p className="text-xs text-zinc-500 mt-0.5">
-                    支持标准公开 JSON/REST 视频源 API、公开 M3U/M3U8 列表 URL 及个人 WebDAV 目录
+                    支持通用自定义网页源（可留空启发式解析 + WebView 兜底）、JSON/REST 接口、M3U 与 WebDAV
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBatchModal(true)}
+                    className="h-8 px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-xs text-sky-200 flex items-center gap-1.5"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    批量导入
+                  </button>
                   <button
                     type="button"
                     onClick={async () => {
@@ -222,7 +354,7 @@ export const Settings: React.FC = () => {
                   type="text"
                   value={srcName}
                   onChange={(e) => setSrcName(e.target.value)}
-                  placeholder="片源名称（如：家庭 NAS / 公开 M3U）"
+                  placeholder="片源名称（如：个人影视站 / 家庭 NAS）"
                   className="px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
                 />
                 <select
@@ -230,6 +362,7 @@ export const Settings: React.FC = () => {
                   onChange={(e) => setSrcType(e.target.value as SourceType)}
                   className="px-3 h-9 rounded-lg bg-[#1c1c22] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
                 >
+                  <option value="custom_web">自定义通用网页 / 规则源</option>
                   <option value="json_api">标准 JSON / REST 接口</option>
                   <option value="m3u">公开 M3U / M3U8 列表</option>
                   <option value="webdav">个人 WebDAV 目录</option>
@@ -243,7 +376,9 @@ export const Settings: React.FC = () => {
                       ? 'https://dav.example.com/movies/'
                       : srcType === 'm3u'
                       ? 'https://example.com/playlist.m3u'
-                      : 'https://example.com/api.php/provide/vod/'
+                      : srcType === 'json_api'
+                      ? 'https://example.com/api.php/provide/vod/'
+                      : 'https://example.com/'
                   }
                   className="md:col-span-2 px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
                 />
@@ -268,6 +403,32 @@ export const Settings: React.FC = () => {
                 </div>
               )}
 
+              {/* 通用源角色、搜索模板与可选解析规则编辑器 */}
+              {srcType === 'custom_web' ? (
+                <SourceRuleEditor
+                  expanded={rulesExpanded}
+                  onToggleExpand={() => setRulesExpanded((v) => !v)}
+                  role={srcRole}
+                  onChangeRole={setSrcRole}
+                  searchUrlTemplate={srcSearchTpl}
+                  onChangeSearchUrlTemplate={setSrcSearchTpl}
+                  rules={srcRules}
+                  onChangeRules={(patch) => setSrcRules((prev) => ({ ...prev, ...patch }))}
+                />
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-zinc-400">
+                  <span>源角色：</span>
+                  <select
+                    value={srcRole}
+                    onChange={(e) => setSrcRole(e.target.value as SourceRole)}
+                    className="h-8 px-2.5 rounded-lg bg-[#1c1c22] border border-white/[0.08] text-zinc-100 text-xs"
+                  >
+                    <option value="main">展示为主站（首页 + 搜索）</option>
+                    <option value="search_only">仅参与搜索</option>
+                  </select>
+                </div>
+              )}
+
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
@@ -288,82 +449,139 @@ export const Settings: React.FC = () => {
               </div>
             </form>
 
-            {/* 片源列表 */}
-            <div className="p-5 rounded-2xl glass-panel space-y-3">
-              <div className="text-sm font-semibold text-zinc-100">
-                已配置片源（{sources.length}）
+            {/* 片源列表 + 一键检测与清理无效源 */}
+            <div className="p-4 sm:p-5 rounded-2xl glass-panel space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-zinc-100">
+                  已配置片源（{sources.length}）
+                </div>
+                {sources.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => void handleBatchHealthCheck()}
+                      disabled={batchChecking}
+                      className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200 flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${batchChecking ? 'animate-spin' : ''}`} />
+                      {batchChecking ? '批量检测中…' : '检测全部连通性'}
+                    </button>
+                    {invalidSourceIds.length > 0 && (
+                      <button
+                        onClick={() => void handleCleanInvalidSources()}
+                        className="h-8 px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-xs text-rose-200 flex items-center gap-1.5"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        一键清理无效源 ({invalidSourceIds.length})
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
+
               {sources.length === 0 ? (
                 <div className="py-10 text-center text-xs text-zinc-500">
-                  软件内无任何硬编码片源，请在上方手动添加或导入您的 JSON 配置文件。
+                  软件内无任何硬编码片源，请在上方手动添加、批量导入，或导入您的 JSON 配置文件。
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {sources.map((src) => (
-                    <div
-                      key={src.id}
-                      className="p-3 rounded-xl glass-surface flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <button
-                          onClick={() =>
-                            void saveSources(
-                              sources.map((s) =>
-                                s.id === src.id ? { ...s, enabled: !s.enabled } : s
+                  {sources.map((src) => {
+                    const health = healthMap[src.id];
+                    return (
+                      <div
+                        key={src.id}
+                        className={`p-3 rounded-xl glass-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          health && !health.ok ? 'border-rose-500/35' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <button
+                            onClick={() =>
+                              void saveSources(
+                                sources.map((s) =>
+                                  s.id === src.id ? { ...s, enabled: !s.enabled } : s
+                                )
                               )
-                            )
-                          }
-                          className={`w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 ${
-                            src.enabled ? 'bg-sky-500' : 'bg-zinc-700'
-                          }`}
-                          title={src.enabled ? '点击禁用' : '点击启用'}
-                        >
-                          <div
-                            className={`w-4 h-4 rounded-full bg-white transition-transform ${
-                              src.enabled ? 'translate-x-4' : 'translate-x-0'
+                            }
+                            className={`w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 ${
+                              src.enabled ? 'bg-sky-500' : 'bg-zinc-700'
                             }`}
-                          />
-                        </button>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-zinc-100 truncate">
-                              {src.name}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded bg-white/[0.07] text-[10px] text-sky-300 uppercase">
-                              {src.type}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-zinc-500 truncate mt-0.5">
-                            {src.url}
+                            title={src.enabled ? '点击禁用' : '点击启用'}
+                          >
+                            <div
+                              className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                                src.enabled ? 'translate-x-4' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-medium text-zinc-100 truncate">
+                                {src.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-white/[0.07] text-[10px] text-sky-300">
+                                {typeBadgeLabel(src.type)}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] text-zinc-400">
+                                {src.role === 'search_only' ? '仅搜索' : '主站'}
+                              </span>
+                              {health && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                    health.ok
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-rose-500/15 text-rose-300'
+                                  }`}
+                                >
+                                  {health.ok ? `${health.latencyMs}ms` : health.message}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 truncate mt-0.5">
+                              {src.url}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          onClick={() => void handleTestSource(src)}
-                          disabled={testingId === src.id}
-                          className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200 disabled:opacity-50"
-                        >
-                          {testingId === src.id ? '测试中…' : '测速'}
-                        </button>
-                        <button
-                          onClick={() => handleEditSource(src)}
-                          className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200"
-                        >
-                          编辑
-                        </button>
-                        <button
-                          onClick={() =>
-                            void saveSources(sources.filter((s) => s.id !== src.id))
-                          }
-                          className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() =>
+                              navigate(
+                                `/web?url=${encodeURIComponent(src.url)}&title=${encodeURIComponent(
+                                  src.name
+                                )}`
+                              )
+                            }
+                            title="在内置 WebView 中打开浏览"
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-xs text-sky-200 flex items-center gap-1"
+                          >
+                            <Globe className="w-3.5 h-3.5" />
+                            浏览
+                          </button>
+                          <button
+                            onClick={() => void handleTestSource(src)}
+                            disabled={testingId === src.id}
+                            className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200 disabled:opacity-50"
+                          >
+                            {testingId === src.id ? '测试中…' : '测速'}
+                          </button>
+                          <button
+                            onClick={() => handleEditSource(src)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200"
+                          >
+                            编辑规则
+                          </button>
+                          <button
+                            onClick={() =>
+                              void saveSources(sources.filter((s) => s.id !== src.id))
+                            }
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -472,9 +690,36 @@ export const Settings: React.FC = () => {
         {tab === 'storage' && (
           <div className="space-y-5 text-xs">
             <div className="p-5 rounded-2xl glass-panel space-y-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-                <Cloud className="w-4 h-4 text-sky-400" />
-                自定义数据存储目录（支持 OneDrive / 云盘多机自动同步）
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <Cloud className="w-4 h-4 text-sky-400" />
+                  自定义数据存储目录与全量备份（含全部自定义源与规则）
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={async () => {
+                      const res = await window.prismApi?.store.exportBackup();
+                      if (res?.ok) showToast(`已导出全量备份至：${res.filePath}`, 'success');
+                    }}
+                    className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 flex items-center gap-1"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    导出全量备份
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const res = await window.prismApi?.store.importBackup();
+                      if (res?.ok) {
+                        await refreshStore();
+                        showToast('已恢复全量备份数据', 'success');
+                      }
+                    }}
+                    className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 flex items-center gap-1"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    导入恢复
+                  </button>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -497,7 +742,9 @@ export const Settings: React.FC = () => {
                   更改目录
                 </button>
                 <button
-                  onClick={() => void window.prismApi?.media.openPath(settings.customDataDir || dataDir)}
+                  onClick={() =>
+                    void window.prismApi?.media.openPath(settings.customDataDir || dataDir)
+                  }
                   className="h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200"
                 >
                   打开
@@ -664,7 +911,9 @@ export const Settings: React.FC = () => {
                         showToast(res.message, res.status === 'error' ? 'warning' : 'info');
                       }
                     }}
-                    disabled={updateState.status === 'checking' || updateState.status === 'downloading'}
+                    disabled={
+                      updateState.status === 'checking' || updateState.status === 'downloading'
+                    }
                     className="h-9 px-4 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <RefreshCw
@@ -708,6 +957,13 @@ export const Settings: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* 批量导入弹窗 */}
+      <BatchImportModal
+        open={showBatchModal}
+        onClose={() => setShowBatchModal(false)}
+        onImport={handleBatchImport}
+      />
     </div>
   );
 };

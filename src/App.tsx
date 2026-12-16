@@ -13,6 +13,7 @@ import { Detail } from '@/pages/Detail';
 import { Player } from '@/pages/Player';
 import { Library } from '@/pages/Library';
 import { Settings } from '@/pages/Settings';
+import { WebBrowser } from '@/pages/WebBrowser';
 
 const AppShell: React.FC = () => {
   const { setShowShortcuts, playLocalOrUrl, toast, showToast } = useApp();
@@ -95,6 +96,7 @@ const AppShell: React.FC = () => {
             <Route path="/player" element={<Player />} />
             <Route path="/favorites" element={<Library mode="favorites" />} />
             <Route path="/history" element={<Library mode="history" />} />
+            <Route path="/web" element={<WebBrowser />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

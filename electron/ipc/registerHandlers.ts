@@ -8,6 +8,10 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
+import {
+  batchCheckSourcesHealth,
+  parseCustomDetailPage,
+} from '../services/customSourceParser';
 import { aggregateSearch, fetchHomeCatalog } from '../services/searchAggregator';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import { scrapeTmdbMetadata } from '../services/tmdbService';
@@ -176,9 +180,15 @@ export function registerIpcHandlers(controls: MainWindowControls) {
       .map((s, idx) => ({
         id: s.id || `src_${Date.now()}_${idx}`,
         name: s.name!.trim(),
-        type: s.type === 'm3u' || s.type === 'webdav' ? s.type : 'json_api',
+        type:
+          s.type === 'm3u' || s.type === 'webdav' || s.type === 'custom_web'
+            ? s.type
+            : 'json_api',
         url: s.url!.trim(),
         enabled: s.enabled !== false,
+        role: s.role === 'search_only' ? 'search_only' : 'main',
+        searchUrlTemplate: s.searchUrlTemplate?.trim() || undefined,
+        parseRules: s.parseRules,
         username: s.username,
         password: s.password,
         headers: s.headers,
@@ -214,6 +224,22 @@ export function registerIpcHandlers(controls: MainWindowControls) {
 
   ipcMain.handle('sources:test', async (_e, source: SourceConfig) => {
     return sourceManager.testSource(source);
+  });
+
+  ipcMain.handle('sources:batchCheck', async (_e, sources?: SourceConfig[]) => {
+    const list = Array.isArray(sources) ? sources : storeService.getSources();
+    return batchCheckSourcesHealth(list);
+  });
+
+  ipcMain.handle('sources:parseCustomDetail', async (_e, sourceId: string, detailUrl: string) => {
+    const source = storeService.getSources().find((s) => s.id === sourceId) || {
+      id: sourceId || 'custom_temp',
+      name: '自定义网页',
+      type: 'custom_web' as const,
+      url: detailUrl,
+      enabled: true,
+    };
+    return parseCustomDetailPage(source, detailUrl);
   });
 
   ipcMain.handle('sources:preloadSegment', async (_e, url: string) => {

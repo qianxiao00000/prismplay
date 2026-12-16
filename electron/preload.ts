@@ -74,6 +74,9 @@ const prismApi = {
     fetchDetail: (sourceId: string, vodId: string) =>
       ipcRenderer.invoke('sources:fetchDetail', sourceId, vodId),
     test: (source: unknown) => ipcRenderer.invoke('sources:test', source),
+    batchCheck: (sources?: unknown[]) => ipcRenderer.invoke('sources:batchCheck', sources),
+    parseCustomDetail: (sourceId: string, detailUrl: string) =>
+      ipcRenderer.invoke('sources:parseCustomDetail', sourceId, detailUrl),
     preloadSegment: (url: string) => ipcRenderer.invoke('sources:preloadSegment', url),
   },
 

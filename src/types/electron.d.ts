@@ -3,12 +3,14 @@ import {
   AggregatedSearchResult,
   AppSettings,
   CachedMediaItem,
+  CustomDetailParseResult,
   DlnaDeviceInfo,
   FavoriteItem,
   HistoryItem,
   MediaPreference,
   RouteSpeedResult,
   SourceConfig,
+  SourceHealthCheckItem,
   StoreSchema,
   TmdbMetadata,
   UpdateStatePayload,
@@ -68,6 +70,11 @@ export interface PrismApi {
     test: (
       source: SourceConfig
     ) => Promise<{ ok: boolean; latencyMs: number; count: number; message: string }>;
+    batchCheck: (sources?: SourceConfig[]) => Promise<SourceHealthCheckItem[]>;
+    parseCustomDetail: (
+      sourceId: string,
+      detailUrl: string
+    ) => Promise<CustomDetailParseResult>;
     preloadSegment: (url: string) => Promise<{ ok: boolean }>;
   };
   speed: {
@@ -128,6 +135,21 @@ export interface PrismApi {
 declare global {
   interface Window {
     prismApi?: PrismApi;
+  }
+
+  // Electron <webview> 标签 JSX 类型声明
+  namespace JSX {
+    interface IntrinsicElements {
+      webview: React.DetailedHTMLProps<
+        React.HTMLAttributes<HTMLElement> & {
+          src?: string;
+          partition?: string;
+          allowpopups?: boolean;
+          useragent?: string;
+        },
+        HTMLElement
+      >;
+    }
   }
 }
 

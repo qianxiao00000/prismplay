@@ -1,11 +1,12 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Bookmark, Clock, Home, Search, Settings } from 'lucide-react';
+import { Bookmark, Clock, Globe, Home, Search, Settings } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 
 const NAV_ITEMS = [
   { path: '/', label: '首页', icon: Home },
   { path: '/search', label: '搜索', icon: Search },
+  { path: '/web', label: '网页', icon: Globe },
   { path: '/favorites', label: '收藏', icon: Bookmark },
   { path: '/history', label: '历史', icon: Clock },
   { path: '/settings', label: '设置', icon: Settings },

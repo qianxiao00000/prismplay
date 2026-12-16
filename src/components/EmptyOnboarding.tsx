@@ -51,7 +51,7 @@ export const EmptyOnboarding: React.FC = () => {
           </div>
           <div className="text-sm font-semibold text-zinc-100">导入片源配置</div>
           <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-            支持标准 JSON 片源配置或公开 M3U 播放列表，一键开启多源聚合搜索
+            支持标准 JSON / M3U 配置，或在设置中批量导入自定义网页源（附内置 WebView 兜底）
           </p>
         </button>
 

@@ -1,4 +1,16 @@
-export type SourceType = 'json_api' | 'm3u' | 'webdav';
+export type SourceType = 'json_api' | 'm3u' | 'webdav' | 'custom_web';
+
+export type SourceRole = 'main' | 'search_only';
+
+export interface CustomParseRules {
+  mode?: 'auto' | 'css' | 'json';
+  listSelector?: string;
+  titleSelector?: string;
+  coverSelector?: string;
+  linkSelector?: string;
+  nextPageSelector?: string;
+  mediaUrlField?: string;
+}
 
 export interface SourceConfig {
   id: string;
@@ -6,10 +18,30 @@ export interface SourceConfig {
   type: SourceType;
   url: string;
   enabled: boolean;
+  role?: SourceRole;
+  searchUrlTemplate?: string;
+  parseRules?: CustomParseRules;
   username?: string;
   password?: string;
   headers?: Record<string, string>;
   createdAt?: number;
+}
+
+export interface SourceHealthCheckItem {
+  id: string;
+  name: string;
+  url: string;
+  ok: boolean;
+  latencyMs: number;
+  status?: number;
+  message: string;
+}
+
+export interface CustomDetailParseResult {
+  item: AggregatedMediaItem | null;
+  detailUrl: string;
+  fallbackToWebView: boolean;
+  message?: string;
 }
 
 export interface EpisodeItem {
@@ -41,6 +73,8 @@ export interface AggregatedMediaItem {
   overview?: string;
   actors?: string;
   director?: string;
+  detailUrl?: string;
+  fallbackToWebView?: boolean;
   sourceId: string;
   sourceName: string;
   vodId: string;
