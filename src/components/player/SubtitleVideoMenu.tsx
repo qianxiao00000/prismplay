@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Check,
   Clock,
   FastForward,
   Moon,
@@ -10,10 +11,16 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { MediaPreference } from '@/types/media';
+import { ExternalSubtitleTrack, MediaPreference } from '@/types/media';
 import { formatDuration } from '@/utils/format';
 
 export type SleepTimerMode = 'off' | 'episode' | '30m' | '60m';
+
+export interface EmbeddedTrackInfo {
+  id: string;
+  label: string;
+  language?: string;
+}
 
 interface SubtitleVideoMenuProps {
   open: boolean;
@@ -21,8 +28,18 @@ interface SubtitleVideoMenuProps {
   pref: MediaPreference;
   onChangePref: (patch: Partial<MediaPreference>) => void;
   subtitleName: string | null;
+  subtitleEncoding?: string | null;
+  availableWebDavSubtitles: ExternalSubtitleTrack[];
+  activeWebDavSubtitleUrl: string | null;
+  onSelectWebDavSubtitle: (track: ExternalSubtitleTrack) => void;
+  embeddedSubtitles: EmbeddedTrackInfo[];
+  activeEmbeddedSubtitleId: string | null;
+  onSelectEmbeddedSubtitle: (id: string | null) => void;
   onPickSubtitle: () => void;
   onClearSubtitle: () => void;
+  embeddedAudioTracks: EmbeddedTrackInfo[];
+  activeAudioTrackId: string | null;
+  onSelectAudioTrack: (id: string) => void;
   volumePercent: number;
   onVolumeChange: (val: number) => void;
   nightVoiceMode: boolean;
@@ -42,8 +59,18 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
   pref,
   onChangePref,
   subtitleName,
+  subtitleEncoding,
+  availableWebDavSubtitles,
+  activeWebDavSubtitleUrl,
+  onSelectWebDavSubtitle,
+  embeddedSubtitles,
+  activeEmbeddedSubtitleId,
+  onSelectEmbeddedSubtitle,
   onPickSubtitle,
   onClearSubtitle,
+  embeddedAudioTracks,
+  activeAudioTrackId,
+  onSelectAudioTrack,
   volumePercent,
   onVolumeChange,
   nightVoiceMode,
@@ -61,13 +88,13 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
   if (!open) return null;
 
   return (
-    <div className="absolute right-4 bottom-20 w-80 rounded-2xl glass-panel shadow-glass z-40 overflow-hidden text-xs">
+    <div className="absolute right-4 bottom-20 w-84 sm:w-96 rounded-2xl glass-panel shadow-glass z-40 overflow-hidden text-xs">
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.08]">
         <div className="flex items-center gap-1">
           {[
             { id: 'subtitle', label: '字幕', icon: Subtitles },
             { id: 'video', label: '画面', icon: Sliders },
-            { id: 'audio', label: '音频', icon: Volume2 },
+            { id: 'audio', label: '音频/音轨', icon: Volume2 },
             { id: 'timer', label: '跳过/定时', icon: Clock },
           ].map((item) => {
             const Icon = item.icon;
@@ -96,14 +123,18 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
         </button>
       </div>
 
-      <div className="p-4 space-y-4 max-h-[360px] overflow-y-auto">
+      <div className="p-4 space-y-4 max-h-[400px] overflow-y-auto">
         {tab === 'subtitle' && (
           <>
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-zinc-300 font-medium">外挂字幕（SRT / VTT / ASS）</div>
+                <div className="text-zinc-200 font-medium">外挂 / 内封字幕（自动 GBK→UTF-8）</div>
                 <div className="text-[11px] text-zinc-500 truncate mt-0.5">
-                  {subtitleName ? subtitleName : '未加载 · 也可直接拖入画面'}
+                  {subtitleName
+                    ? `${subtitleName}${subtitleEncoding ? ` (${subtitleEncoding})` : ''}`
+                    : activeEmbeddedSubtitleId
+                    ? '当前使用内封字幕轨'
+                    : '未加载 · 支持本地选择或直接拖入画面'}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -112,24 +143,92 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
                   className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 flex items-center gap-1"
                 >
                   <Upload className="w-3 h-3" />
-                  加载
+                  本地挂载
                 </button>
-                {subtitleName && (
+                {(subtitleName || activeEmbeddedSubtitleId) && (
                   <button
                     onClick={onClearSubtitle}
                     className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 text-zinc-300 hover:text-rose-300"
                   >
-                    清除
+                    关闭
                   </button>
                 )}
               </div>
             </div>
 
+            {/* 同目录匹配到的 WebDAV 外挂字幕轨 */}
+            {availableWebDavSubtitles.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-zinc-400">
+                  同目录云盘外挂字幕（{availableWebDavSubtitles.length}）
+                </div>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {availableWebDavSubtitles.map((track) => {
+                    const active = activeWebDavSubtitleUrl === track.url;
+                    return (
+                      <button
+                        key={track.url}
+                        onClick={() => onSelectWebDavSubtitle(track)}
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span className="truncate">{track.name}</span>
+                        <span className="flex items-center gap-1 shrink-0 text-[10px] uppercase text-zinc-400">
+                          {track.ext}
+                          {active && <Check className="w-3 h-3 text-sky-400" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 视频内封字幕轨 */}
+            {embeddedSubtitles.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-zinc-400">内封字幕轨</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() => onSelectEmbeddedSubtitle(null)}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] ${
+                      !activeEmbeddedSubtitleId
+                        ? 'bg-white/[0.1] border-white/20 text-zinc-100'
+                        : 'bg-white/[0.03] border-white/[0.07] text-zinc-400'
+                    }`}
+                  >
+                    关闭内封
+                  </button>
+                  {embeddedSubtitles.map((track) => {
+                    const active = activeEmbeddedSubtitleId === track.id;
+                    return (
+                      <button
+                        key={track.id}
+                        onClick={() => onSelectEmbeddedSubtitle(track.id)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        {track.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div>
               <div className="flex items-center justify-between text-zinc-300 mb-1.5">
-                <span>时间轴偏移（快捷键 [ / ]）</span>
+                <span>时间轴偏移微调（快捷键 [ / ]）</span>
                 <span className="font-mono text-sky-300">
-                  {pref.subtitleOffsetSec > 0 ? `+${pref.subtitleOffsetSec.toFixed(1)}s` : `${pref.subtitleOffsetSec.toFixed(1)}s`}
+                  {pref.subtitleOffsetSec > 0
+                    ? `+${pref.subtitleOffsetSec.toFixed(1)}s`
+                    : `${pref.subtitleOffsetSec.toFixed(1)}s`}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -139,7 +238,7 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
                       subtitleOffsetSec: Number((pref.subtitleOffsetSec - 0.5).toFixed(1)),
                     })
                   }
-                  className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200"
+                  className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 font-mono"
                 >
                   -0.5s
                 </button>
@@ -155,7 +254,7 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
                       subtitleOffsetSec: Number((pref.subtitleOffsetSec + 0.5).toFixed(1)),
                     })
                   }
-                  className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200"
+                  className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 font-mono"
                 >
                   +0.5s
                 </button>
@@ -179,7 +278,7 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
 
             <div>
               <div className="flex justify-between text-zinc-300 mb-1">
-                <span>字幕底部距离</span>
+                <span>字幕底部边距</span>
                 <span className="font-mono text-zinc-400">{pref.subtitleBottomPx}px</span>
               </div>
               <input
@@ -308,6 +407,30 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
 
         {tab === 'audio' && (
           <>
+            {embeddedAudioTracks.length > 0 && (
+              <div className="space-y-1.5 pb-3 border-b border-white/[0.07]">
+                <div className="text-zinc-300 font-medium">内嵌音轨切换</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {embeddedAudioTracks.map((track) => {
+                    const active = activeAudioTrackId === track.id;
+                    return (
+                      <button
+                        key={track.id}
+                        onClick={() => onSelectAudioTrack(track.id)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-white/[0.04] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        {track.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div>
               <div className="flex justify-between text-zinc-300 mb-1">
                 <span>软件音量增益（最高 200%）</span>

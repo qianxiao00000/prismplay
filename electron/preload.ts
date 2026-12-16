@@ -60,7 +60,8 @@ const prismApi = {
     clearFavorites: () => ipcRenderer.invoke('store:clearFavorites'),
     getMediaPref: (mediaKey: string) => ipcRenderer.invoke('store:getMediaPref', mediaKey),
     saveMediaPref: (pref: unknown) => ipcRenderer.invoke('store:saveMediaPref', pref),
-    exportBackup: () => ipcRenderer.invoke('store:exportBackup'),
+    exportBackup: (options?: { sanitize?: boolean }) =>
+      ipcRenderer.invoke('store:exportBackup', options),
     importBackup: () => ipcRenderer.invoke('store:importBackup'),
     exportSources: () => ipcRenderer.invoke('store:exportSources'),
     importSources: () => ipcRenderer.invoke('store:importSources'),
@@ -86,9 +87,41 @@ const prismApi = {
       ipcRenderer.invoke('speed:testRoutes', targets),
   },
 
-  // TMDB 元数据刮削
+  // TMDB 元数据刮削与手动重匹配
   tmdb: {
     scrape: (title: string, year?: string) => ipcRenderer.invoke('tmdb:scrape', title, year),
+    search: (query: string, preferredType?: 'movie' | 'tv') =>
+      ipcRenderer.invoke('tmdb:search', query, preferredType),
+    getDetail: (mediaType: 'movie' | 'tv', tmdbId: number, seasons?: number[]) =>
+      ipcRenderer.invoke('tmdb:getDetail', mediaType, tmdbId, seasons),
+  },
+
+  // 本地持久化媒体库与 WebDAV 递归扫描
+  library: {
+    getItems: () => ipcRenderer.invoke('library:getItems'),
+    getItem: (itemId: string) => ipcRenderer.invoke('library:getItem', itemId),
+    scan: (options?: { sourceId?: string; forceFull?: boolean }) =>
+      ipcRenderer.invoke('library:scan', options),
+    getScanProgress: () => ipcRenderer.invoke('library:getScanProgress'),
+    rematchTmdb: (itemId: string, mediaType: 'movie' | 'tv', tmdbId: number) =>
+      ipcRenderer.invoke('library:rematchTmdb', itemId, mediaType, tmdbId),
+    removeSource: (sourceId: string) => ipcRenderer.invoke('library:removeSource', sourceId),
+    clear: () => ipcRenderer.invoke('library:clear'),
+    onScanProgress: (cb: (progress: unknown) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, progress: unknown) => cb(progress);
+      ipcRenderer.on('library:scanProgress', listener);
+      return () => ipcRenderer.removeListener('library:scanProgress', listener);
+    },
+  },
+
+  // WebDAV 原始目录浏览、302 无 Auth 泄露代理与字幕缓存转码
+  webdav: {
+    listDir: (sourceId: string, dirPathOrUrl?: string) =>
+      ipcRenderer.invoke('webdav:listDir', sourceId, dirPathOrUrl),
+    getPlayUrl: (sourceId: string, rawUrl: string) =>
+      ipcRenderer.invoke('webdav:getPlayUrl', sourceId, rawUrl),
+    fetchSubtitle: (sourceId: string, subtitleUrl: string, name: string, ext: string) =>
+      ipcRenderer.invoke('webdav:fetchSubtitle', sourceId, subtitleUrl, name, ext),
   },
 
   // 截图与本地文件

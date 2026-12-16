@@ -6,6 +6,9 @@ import {
   AppSettings,
   FavoriteItem,
   HistoryItem,
+  LibraryItemWithEpisodes,
+  LibraryScanProgress,
+  RouteItem,
   SourceConfig,
   UpdateStatePayload,
 } from '@/types/media';
@@ -26,6 +29,8 @@ interface AppContextValue {
   favorites: FavoriteItem[];
   searchHistory: string[];
   settings: AppSettings;
+  libraryItems: LibraryItemWithEpisodes[];
+  scanProgress: LibraryScanProgress | null;
   selectedSourceIds: string[];
   setSelectedSourceIds: React.Dispatch<React.SetStateAction<string[]>>;
   isMaximized: boolean;
@@ -42,6 +47,8 @@ interface AppContextValue {
   toast: ToastMessage | null;
   showToast: (text: string, type?: ToastMessage['type']) => void;
   refreshStore: () => Promise<void>;
+  refreshLibrary: () => Promise<void>;
+  startLibraryScan: (options?: { sourceId?: string; forceFull?: boolean }) => Promise<void>;
   saveSources: (next: SourceConfig[]) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   addSearchHistory: (keyword: string) => Promise<void>;
@@ -53,6 +60,7 @@ interface AppContextValue {
   removeFavorite: (mediaKey: string) => Promise<void>;
   clearFavorites: () => Promise<void>;
   openDetail: (media: AggregatedMediaItem) => void;
+  openLibraryDetail: (item: LibraryItemWithEpisodes) => void;
   openPlayer: (session: ActivePlaybackSession) => void;
   playLocalOrUrl: (target: string, displayName?: string) => void;
 }
@@ -60,6 +68,8 @@ interface AppContextValue {
 const DEFAULT_SETTINGS: AppSettings = {
   hardwareAcceleration: true,
   tmdbApiKey: '',
+  tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
+  tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
   bossKey: 'Alt+B',
   minimizeToTray: true,
   customDataDir: '',
@@ -70,19 +80,73 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSkipIntroOutro: false,
 };
 
+export function libraryItemToMedia(item: LibraryItemWithEpisodes): AggregatedMediaItem {
+  // 按季组织或合并成标准线路（便于在详情页分季选择和播放器顺畅连播）
+  const route: RouteItem = {
+    id: `${item.sourceId}__lib__${item.id}`,
+    sourceId: item.sourceId,
+    sourceName: item.sourceName,
+    routeName: `WebDAV 原画 (${item.sourceName})`,
+    quality: item.specs[0] || '原画',
+    episodes: item.episodes.map((ep, idx) => ({
+      id: ep.id,
+      title: ep.title,
+      url: ep.rawUrl,
+      episodeNumber: ep.episodeNumber,
+      seasonNumber: ep.seasonNumber,
+      overview: ep.overview,
+      stillUrl: ep.stillUrl,
+      specs: ep.specs,
+      isWebDav: true,
+      sourceId: ep.sourceId,
+      subtitles: ep.subtitles || [],
+      index: idx,
+    })),
+  };
+
+  return {
+    mediaKey: item.id,
+    libraryItemId: item.id,
+    isLibraryItem: true,
+    mediaType: item.mediaType,
+    title: item.title,
+    poster: item.posterUrl,
+    backdropUrl: item.backdropUrl,
+    year: item.year,
+    rating: item.rating,
+    genres: item.genres,
+    specs: item.specs,
+    cast: item.cast,
+    type: item.mediaType === 'tv' ? '剧集' : '电影',
+    remark:
+      item.mediaType === 'tv'
+        ? `共 ${item.episodes.length} 集`
+        : item.specs.slice(0, 2).join(' · ') || 'WebDAV',
+    quality: item.specs[0] || '原画',
+    overview: item.overview,
+    sourceId: item.sourceId,
+    sourceName: item.sourceName,
+    vodId: item.id,
+    sourceNames: [item.sourceName],
+    routes: [route],
+  };
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
 
   const [ready, setReady] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.2.0');
   const [dataDir, setDataDir] = useState('');
   const [sources, setSources] = useState<SourceConfig[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [libraryItems, setLibraryItems] = useState<LibraryItemWithEpisodes[]>([]);
+  const [scanProgress, setScanProgress] = useState<LibraryScanProgress | null>(null);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMiniMode, setIsMiniMode] = useState(false);
@@ -98,7 +162,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToast({ id, text, type });
     window.setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
-    }, 3200);
+    }, 3400);
+  }, []);
+
+  const refreshLibrary = useCallback(async () => {
+    if (!window.prismApi) return;
+    const items = await window.prismApi.library.getItems();
+    setLibraryItems(items || []);
   }, []);
 
   const refreshStore = useCallback(async () => {
@@ -107,13 +177,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setReady(true);
       return;
     }
-    const [all, ver, dir, isMax, mini, upd] = await Promise.all([
+    const [all, ver, dir, isMax, mini, upd, libItems] = await Promise.all([
       api.store.getAll(),
       api.app.getVersion(),
       api.app.getDataDir(),
       api.window.isMaximized(),
       api.window.getMiniMode(),
       api.updater.getState(),
+      api.library.getItems(),
     ]);
     setSources(all.sources || []);
     setHistory(all.history || []);
@@ -125,6 +196,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsMaximized(isMax);
     setIsMiniMode(mini);
     setUpdateState(upd);
+    setLibraryItems(libItems || []);
     setReady(true);
   }, []);
 
@@ -141,13 +213,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setDismissUpdateBanner(false);
       }
     });
+    const unsubScan = api.library.onScanProgress((prog) => {
+      setScanProgress(prog);
+      if (!prog.running) {
+        void refreshLibrary();
+      }
+    });
 
     return () => {
       unsubMax();
       unsubMini();
       unsubUpdater();
+      unsubScan();
     };
-  }, [refreshStore]);
+  }, [refreshStore, refreshLibrary]);
+
+  const startLibraryScan = useCallback(
+    async (options?: { sourceId?: string; forceFull?: boolean }) => {
+      if (!window.prismApi) return;
+      const res = await window.prismApi.library.scan(options);
+      setScanProgress(res);
+      await refreshLibrary();
+      if (res.message) {
+        showToast(res.message, res.phase === 'error' ? 'warning' : 'success');
+      }
+    },
+    [refreshLibrary, showToast]
+  );
 
   const saveSources = useCallback(async (next: SourceConfig[]) => {
     setSources(next);
@@ -156,18 +248,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
-    if (window.prismApi) {
-      const updated = await window.prismApi.store.updateSettings(patch);
-      setSettings(updated);
-      const dir = await window.prismApi.app.getDataDir();
-      setDataDir(dir);
-      return updated;
-    }
-    const merged = { ...settings, ...patch };
-    setSettings(merged);
-    return merged;
-  }, [settings]);
+  const updateSettings = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      if (window.prismApi) {
+        const updated = await window.prismApi.store.updateSettings(patch);
+        setSettings({ ...DEFAULT_SETTINGS, ...updated });
+        const dir = await window.prismApi.app.getDataDir();
+        setDataDir(dir);
+        return updated;
+      }
+      const merged = { ...settings, ...patch };
+      setSettings(merged);
+      return merged;
+    },
+    [settings]
+  );
 
   const addSearchHistory = useCallback(async (keyword: string) => {
     const trimmed = keyword.trim();
@@ -257,6 +352,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [navigate]
   );
 
+  const openLibraryDetail = useCallback(
+    (item: LibraryItemWithEpisodes) => {
+      setSelectedDetailMedia(libraryItemToMedia(item));
+      navigate('/detail');
+    },
+    [navigate]
+  );
+
   const openPlayer = useCallback(
     (session: ActivePlaybackSession) => {
       setActivePlayback(session);
@@ -325,6 +428,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         favorites,
         searchHistory,
         settings,
+        libraryItems,
+        scanProgress,
         selectedSourceIds,
         setSelectedSourceIds,
         isMaximized,
@@ -341,6 +446,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toast,
         showToast,
         refreshStore,
+        refreshLibrary,
+        startLibraryScan,
         saveSources,
         updateSettings,
         addSearchHistory,
@@ -352,6 +459,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         removeFavorite,
         clearFavorites,
         openDetail,
+        openLibraryDetail,
         openPlayer,
         playLocalOrUrl,
       }}

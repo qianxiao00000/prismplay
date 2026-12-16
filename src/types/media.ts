@@ -1,6 +1,6 @@
 export type SourceType = 'json_api' | 'm3u' | 'webdav' | 'custom_web';
 
-export type SourceRole = 'main' | 'search_only';
+export type SourceRole = 'main' | 'search_only' | 'webview_only';
 
 export interface CustomParseRules {
   mode?: 'auto' | 'css' | 'json';
@@ -19,6 +19,7 @@ export interface SourceConfig {
   url: string;
   enabled: boolean;
   role?: SourceRole;
+  scanRoots?: string[];
   searchUrlTemplate?: string;
   parseRules?: CustomParseRules;
   username?: string;
@@ -44,12 +45,27 @@ export interface CustomDetailParseResult {
   message?: string;
 }
 
+export interface ExternalSubtitleTrack {
+  name: string;
+  ext: string;
+  url: string;
+  filePath: string;
+  sourceId: string;
+}
+
 export interface EpisodeItem {
   id: string;
   title: string;
   url: string;
   episodeNumber: number | null;
   index: number;
+  seasonNumber?: number;
+  overview?: string;
+  stillUrl?: string;
+  specs?: string[];
+  isWebDav?: boolean;
+  sourceId?: string;
+  subtitles?: ExternalSubtitleTrack[];
 }
 
 export interface RouteItem {
@@ -75,6 +91,14 @@ export interface AggregatedMediaItem {
   director?: string;
   detailUrl?: string;
   fallbackToWebView?: boolean;
+  libraryItemId?: string;
+  mediaType?: 'movie' | 'tv';
+  rating?: number;
+  backdropUrl?: string;
+  genres?: string[];
+  specs?: string[];
+  cast?: TmdbCastMember[];
+  isLibraryItem?: boolean;
   sourceId: string;
   sourceName: string;
   vodId: string;
@@ -152,6 +176,8 @@ export interface MediaPreference {
 export interface AppSettings {
   hardwareAcceleration: boolean;
   tmdbApiKey: string;
+  tmdbApiBaseUrl: string;
+  tmdbImageBaseUrl: string;
   bossKey: string;
   minimizeToTray: boolean;
   customDataDir: string;
@@ -178,11 +204,90 @@ export interface TmdbCastMember {
 }
 
 export interface TmdbEpisodeMeta {
+  seasonNumber?: number;
   episodeNumber: number;
   name: string;
   overview: string;
   stillPath?: string;
   runtime?: number;
+}
+
+export interface TmdbSearchCandidate {
+  id: number;
+  mediaType: 'movie' | 'tv';
+  title: string;
+  originalTitle?: string;
+  year?: string;
+  overview?: string;
+  rating?: number;
+  posterUrl?: string;
+}
+
+export interface LibraryEpisodeRecord {
+  id: string;
+  itemId: string;
+  sourceId: string;
+  sourceName: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  overview?: string;
+  stillUrl?: string;
+  filePath: string;
+  rawUrl: string;
+  fileSize?: number;
+  specs: string[];
+  subtitles: ExternalSubtitleTrack[];
+  addedAt: number;
+}
+
+export interface LibraryItemWithEpisodes {
+  id: string;
+  mediaType: 'movie' | 'tv';
+  title: string;
+  originalTitle?: string;
+  year?: string;
+  tmdbId?: number;
+  posterUrl?: string;
+  backdropUrl?: string;
+  overview?: string;
+  rating?: number;
+  genres: string[];
+  cast: TmdbCastMember[];
+  specs: string[];
+  sourceId: string;
+  sourceName: string;
+  addedAt: number;
+  updatedAt: number;
+  matched: boolean;
+  episodes: LibraryEpisodeRecord[];
+}
+
+export interface LibraryScanProgress {
+  running: boolean;
+  phase: 'scanning' | 'scraping' | 'done' | 'error';
+  currentSource?: string;
+  currentDir?: string;
+  scannedDirs: number;
+  discoveredVideos: number;
+  newVideos: number;
+  scrapedCount: number;
+  scrapeTotal: number;
+  message: string;
+}
+
+export interface WebDavEntry {
+  name: string;
+  filePath: string;
+  rawUrl: string;
+  isDir: boolean;
+  isVideo: boolean;
+  isSubtitle: boolean;
+  ext: string;
+  size: number;
+  lastModified?: string;
+  etag?: string;
+  subtitles?: ExternalSubtitleTrack[];
 }
 
 export interface TmdbMetadata {

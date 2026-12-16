@@ -18,7 +18,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { MediaPreference, RouteSpeedResult } from '@/types/media';
+import {
+  ExternalSubtitleTrack,
+  MediaPreference,
+  RouteSpeedResult,
+} from '@/types/media';
 import { alignEpisodeIndex } from '@/utils/episodeAlign';
 import {
   getActiveSubtitleText,
@@ -28,6 +32,7 @@ import {
 import { AudioEnhancer } from '@/components/player/AudioEnhancer';
 import { SourceEpisodePanel } from '@/components/player/SourceEpisodePanel';
 import {
+  EmbeddedTrackInfo,
   SleepTimerMode,
   SubtitleVideoMenu,
 } from '@/components/player/SubtitleVideoMenu';
@@ -51,6 +56,7 @@ export const Player: React.FC = () => {
   const {
     activePlayback,
     setActivePlayback,
+    sources,
     history,
     favorites,
     isMiniMode,
@@ -81,11 +87,18 @@ export const Player: React.FC = () => {
   } | null>(null);
   const stallTimerRef = useRef<number | null>(null);
 
-  // 独立剧集记忆
+  // 独立剧集记忆与多字幕/内嵌音轨状态
   const [pref, setPref] = useState<MediaPreference>(DEFAULT_PREF);
   const [subtitleName, setSubtitleName] = useState<string | null>(null);
+  const [subtitleEncoding, setSubtitleEncoding] = useState<string | null>(null);
+  const [activeWebDavSubUrl, setActiveWebDavSubUrl] = useState<string | null>(null);
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
   const [currentSubtitle, setCurrentSubtitle] = useState('');
+  const [embeddedSubtitles, setEmbeddedSubtitles] = useState<EmbeddedTrackInfo[]>([]);
+  const [activeEmbeddedSubId, setActiveEmbeddedSubId] = useState<string | null>(null);
+  const [embeddedAudioTracks, setEmbeddedAudioTracks] = useState<EmbeddedTrackInfo[]>([]);
+  const [activeAudioTrackId, setActiveAudioTrackId] = useState<string | null>(null);
+  const [resolvedPlayUrl, setResolvedPlayUrl] = useState<string>('');
 
   // 音频增强
   const [volumePercent, setVolumePercent] = useState(100);
@@ -431,12 +444,130 @@ export const Player: React.FC = () => {
     showToast(`已加入后台离线缓存：${activePlayback.title} ${currentEpisode.title}`, 'success');
   }, [activePlayback, currentEpisode, showToast]);
 
-  // 外挂字幕选择
+  // 解析 WebDAV 302 鉴权隔离代理 URL（首跳 Basic Auth 换直链，重定向 CDN 自动剥离 Auth）
+  useEffect(() => {
+    const rawUrl = currentEpisode?.url || '';
+    if (!rawUrl) {
+      setResolvedPlayUrl('');
+      return;
+    }
+    const sourceId = currentEpisode?.sourceId || currentRoute?.sourceId || '';
+    const matchedSource = sources.find((s) => s.id === sourceId);
+    const isWebDav = Boolean(currentEpisode?.isWebDav || matchedSource?.type === 'webdav');
+
+    if (isWebDav && window.prismApi && /^https?:\/\//i.test(rawUrl)) {
+      let cancelled = false;
+      setResolvedPlayUrl('');
+      void window.prismApi.webdav
+        .getPlayUrl(sourceId, rawUrl)
+        .then((proxyUrl) => {
+          if (!cancelled) setResolvedPlayUrl(proxyUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setResolvedPlayUrl(rawUrl);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setResolvedPlayUrl(rawUrl);
+  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, sources]);
+
+  // 挂载 WebDAV 外挂字幕（先缓存到本地并自动检测编码，GBK/GB18030 自动转 UTF-8）
+  const handleSelectWebDavSubtitle = useCallback(
+    async (track: ExternalSubtitleTrack, silent = false) => {
+      if (!window.prismApi) return;
+      const res = await window.prismApi.webdav.fetchSubtitle(
+        track.sourceId,
+        track.url,
+        track.name,
+        track.ext
+      );
+      if (res.ok && res.content) {
+        const cues = parseSubtitleText(res.content, res.ext);
+        setSubtitleName(res.name);
+        setSubtitleEncoding(res.encoding || 'utf-8');
+        setActiveWebDavSubUrl(track.url);
+        setSubtitleCues(cues);
+        const video = artRef.current?.video;
+        if (video) {
+          Array.from(video.textTracks || []).forEach((t) => {
+            t.mode = 'disabled';
+          });
+        }
+        setActiveEmbeddedSubId(null);
+        updatePref({ preferredSubtitleName: res.name });
+        if (!silent) {
+          showToast(
+            `已挂载云盘字幕：${res.name}（${res.encoding || 'UTF-8'}，${cues.length} 条）`,
+            'success'
+          );
+        }
+      } else if (!silent) {
+        showToast(res.message || '加载云盘字幕失败', 'warning');
+      }
+    },
+    [updatePref, showToast]
+  );
+
+  // 切换剧集时自动挂载同目录匹配到的 WebDAV 外挂字幕（优先中文字幕）
+  useEffect(() => {
+    const subs = currentEpisode?.subtitles || [];
+    if (subs.length === 0) {
+      setActiveWebDavSubUrl(null);
+      return;
+    }
+    const preferred =
+      subs.find((s) => /(zh|chs|cht|sc|tc|cn|简|繁|中)/i.test(s.name)) || subs[0];
+    if (preferred) {
+      void handleSelectWebDavSubtitle(preferred, true);
+    }
+  }, [currentEpisode?.id]);
+
+  // 切换视频内封字幕轨
+  const handleSelectEmbeddedSubtitle = useCallback((trackId: string | null) => {
+    const video = artRef.current?.video;
+    if (!video) return;
+    Array.from(video.textTracks || []).forEach((t, idx) => {
+      const id = t.id || `sub_${idx}`;
+      t.mode = trackId && id === trackId ? 'showing' : 'disabled';
+    });
+    setActiveEmbeddedSubId(trackId);
+    if (trackId) {
+      setSubtitleName(null);
+      setSubtitleEncoding(null);
+      setActiveWebDavSubUrl(null);
+      setSubtitleCues([]);
+      setCurrentSubtitle('');
+    }
+  }, []);
+
+  // 切换内嵌音轨
+  const handleSelectAudioTrack = useCallback((trackId: string) => {
+    const video = artRef.current?.video as
+      | (HTMLVideoElement & {
+          audioTracks?: ArrayLike<{ id?: string; enabled: boolean }>;
+        })
+      | undefined;
+    if (!video?.audioTracks) return;
+    for (let i = 0; i < video.audioTracks.length; i += 1) {
+      const t = video.audioTracks[i];
+      const id = t.id || `audio_${i}`;
+      t.enabled = id === trackId;
+    }
+    setActiveAudioTrackId(trackId);
+  }, []);
+
+  // 外挂字幕选择（本地文件，主进程自动检测 GBK/GB18030 转 UTF-8）
   const handlePickSubtitle = useCallback(async () => {
     const res = await window.prismApi?.media.pickLocalSubtitle();
     if (!res) return;
     const cues = parseSubtitleText(res.content, res.ext);
     setSubtitleName(res.name);
+    setSubtitleEncoding((res as { encoding?: string }).encoding || 'utf-8');
+    setActiveWebDavSubUrl(null);
+    setActiveEmbeddedSubId(null);
     setSubtitleCues(cues);
     updatePref({ preferredSubtitleName: res.name });
     showToast(`已加载外挂字幕：${res.name}（共 ${cues.length} 条）`, 'success');
@@ -472,7 +603,7 @@ export const Player: React.FC = () => {
 
   // 初始化与重建 Artplayer + hls.js（纯净播放，绝不加载外部广告脚本）
   useEffect(() => {
-    if (!containerRef.current || !currentEpisode?.url) return;
+    if (!containerRef.current || !resolvedPlayUrl) return;
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -483,7 +614,7 @@ export const Player: React.FC = () => {
       artRef.current = null;
     }
 
-    const streamUrl = currentEpisode.url;
+    const streamUrl = resolvedPlayUrl;
     const isM3u8 = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.includes('m3u8');
 
     const art = new Artplayer({
@@ -555,6 +686,44 @@ export const Player: React.FC = () => {
 
     const onLoadedMetadata = () => {
       applyVideoStyle(video);
+      // 探测内封字幕轨与内嵌音轨
+      const textTracks = Array.from(video.textTracks || []).map((t, idx) => ({
+        id: t.id || `sub_${idx}`,
+        label: t.label || t.language || `内封字幕 ${idx + 1}`,
+        language: t.language,
+      }));
+      setEmbeddedSubtitles(textTracks);
+
+      const audioList = (
+        video as HTMLVideoElement & {
+          audioTracks?: ArrayLike<{
+            id?: string;
+            label?: string;
+            language?: string;
+            enabled?: boolean;
+          }>;
+        }
+      ).audioTracks;
+      if (audioList && audioList.length > 0) {
+        const mappedAudio: EmbeddedTrackInfo[] = [];
+        let enabledId: string | null = null;
+        for (let i = 0; i < audioList.length; i += 1) {
+          const t = audioList[i];
+          const id = t.id || `audio_${i}`;
+          mappedAudio.push({
+            id,
+            label: t.label || t.language || `音轨 ${i + 1}`,
+            language: t.language,
+          });
+          if (t.enabled) enabledId = id;
+        }
+        setEmbeddedAudioTracks(mappedAudio);
+        setActiveAudioTrackId(enabledId || mappedAudio[0]?.id || null);
+      } else {
+        setEmbeddedAudioTracks([]);
+        setActiveAudioTrackId(null);
+      }
+
       const targetStart = resumeTimeRef.current;
       if (targetStart > 2 && video.duration && targetStart < video.duration - 5) {
         video.currentTime = targetStart;
@@ -707,7 +876,7 @@ export const Player: React.FC = () => {
       art.destroy(false);
       artRef.current = null;
     };
-  }, [currentEpisode?.url]);
+  }, [resolvedPlayUrl]);
 
   // 每 5 秒定时自动保存断点续播位置
   useEffect(() => {
@@ -992,7 +1161,7 @@ export const Player: React.FC = () => {
     }
   };
 
-  // 支持直接把本地字幕文件拖入播放画面加载
+  // 支持直接把本地字幕文件拖入播放画面加载（若可取到路径则走主进程 GBK/GB18030→UTF-8 自动转码）
   const handleSubtitleDrop = async (e: React.DragEvent) => {
     const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
     if (!file) return;
@@ -1000,10 +1169,24 @@ export const Player: React.FC = () => {
     if (lower.endsWith('.srt') || lower.endsWith('.vtt') || lower.endsWith('.ass') || lower.endsWith('.ssa')) {
       e.preventDefault();
       e.stopPropagation();
-      const text = await file.text();
       const ext = lower.slice(lower.lastIndexOf('.') + 1);
+      if (file.path && window.prismApi) {
+        const res = await window.prismApi.media.readSubtitleFile(file.path);
+        if (res) {
+          const cues = parseSubtitleText(res.content, res.ext);
+          setSubtitleName(res.name);
+          setSubtitleEncoding((res as { encoding?: string }).encoding || 'utf-8');
+          setActiveWebDavSubUrl(null);
+          setSubtitleCues(cues);
+          showToast(`已拖入外挂字幕：${res.name}（共 ${cues.length} 条）`, 'success');
+          return;
+        }
+      }
+      const text = await file.text();
       const cues = parseSubtitleText(text, ext);
       setSubtitleName(file.name);
+      setSubtitleEncoding('utf-8');
+      setActiveWebDavSubUrl(null);
       setSubtitleCues(cues);
       showToast(`已拖入外挂字幕：${file.name}`, 'success');
     }
@@ -1288,12 +1471,25 @@ export const Player: React.FC = () => {
             pref={pref}
             onChangePref={updatePref}
             subtitleName={subtitleName}
+            subtitleEncoding={subtitleEncoding}
+            availableWebDavSubtitles={currentEpisode?.subtitles || []}
+            activeWebDavSubtitleUrl={activeWebDavSubUrl}
+            onSelectWebDavSubtitle={(track) => void handleSelectWebDavSubtitle(track, false)}
+            embeddedSubtitles={embeddedSubtitles}
+            activeEmbeddedSubtitleId={activeEmbeddedSubId}
+            onSelectEmbeddedSubtitle={handleSelectEmbeddedSubtitle}
             onPickSubtitle={() => void handlePickSubtitle()}
             onClearSubtitle={() => {
               setSubtitleName(null);
+              setSubtitleEncoding(null);
+              setActiveWebDavSubUrl(null);
               setSubtitleCues([]);
               setCurrentSubtitle('');
+              handleSelectEmbeddedSubtitle(null);
             }}
+            embeddedAudioTracks={embeddedAudioTracks}
+            activeAudioTrackId={activeAudioTrackId}
+            onSelectAudioTrack={handleSelectAudioTrack}
             volumePercent={volumePercent}
             onVolumeChange={applyVolumePercent}
             nightVoiceMode={nightVoiceMode}

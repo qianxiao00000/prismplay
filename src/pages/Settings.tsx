@@ -54,6 +54,9 @@ export const Settings: React.FC = () => {
     appVersion,
     dataDir,
     updateState,
+    scanProgress,
+    startLibraryScan,
+    refreshLibrary,
     saveSources,
     updateSettings,
     refreshStore,
@@ -76,6 +79,7 @@ export const Settings: React.FC = () => {
   const [rulesExpanded, setRulesExpanded] = useState(false);
   const [srcUser, setSrcUser] = useState('');
   const [srcPass, setSrcPass] = useState('');
+  const [srcScanRoots, setSrcScanRoots] = useState('/电影, /剧集');
   const [testingId, setTestingId] = useState<string | null>(null);
 
   // 批量导入与一键检测清理无效源
@@ -85,6 +89,8 @@ export const Settings: React.FC = () => {
 
   // 设置草稿
   const [tmdbKey, setTmdbKey] = useState(settings.tmdbApiKey);
+  const [tmdbApiBase, setTmdbApiBase] = useState(settings.tmdbApiBaseUrl);
+  const [tmdbImgBase, setTmdbImgBase] = useState(settings.tmdbImageBaseUrl);
   const [bossKey, setBossKey] = useState(settings.bossKey);
   const [maxCacheGB, setMaxCacheGB] = useState(settings.maxCacheSizeGB);
 
@@ -98,6 +104,8 @@ export const Settings: React.FC = () => {
 
   useEffect(() => {
     setTmdbKey(settings.tmdbApiKey);
+    setTmdbApiBase(settings.tmdbApiBaseUrl || 'https://api.themoviedb.org/3');
+    setTmdbImgBase(settings.tmdbImageBaseUrl || 'https://image.tmdb.org/t/p');
     setBossKey(settings.bossKey);
     setMaxCacheGB(settings.maxCacheSizeGB);
   }, [settings]);
@@ -128,6 +136,7 @@ export const Settings: React.FC = () => {
     setRulesExpanded(false);
     setSrcUser('');
     setSrcPass('');
+    setSrcScanRoots('/电影, /剧集');
   };
 
   const handleSaveSource = async (e: React.FormEvent) => {
@@ -154,6 +163,14 @@ export const Settings: React.FC = () => {
           }
         : undefined;
 
+    const parsedScanRoots =
+      srcType === 'webdav'
+        ? srcScanRoots
+            .split(/[,，\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+
     const payload: SourceConfig = {
       id: editingId || `src_${Date.now()}`,
       name: srcName.trim(),
@@ -161,6 +178,7 @@ export const Settings: React.FC = () => {
       url: normalizedUrl,
       enabled: true,
       role: srcRole,
+      scanRoots: parsedScanRoots && parsedScanRoots.length > 0 ? parsedScanRoots : undefined,
       searchUrlTemplate: srcSearchTpl.trim() || undefined,
       parseRules: cleanRules,
       username: srcType === 'webdav' ? srcUser.trim() || undefined : undefined,
@@ -195,6 +213,7 @@ export const Settings: React.FC = () => {
     );
     setSrcUser(src.username || '');
     setSrcPass(src.password || '');
+    setSrcScanRoots(src.scanRoots?.join(', ') || '/');
   };
 
   const handleTestSource = async (src: SourceConfig) => {
@@ -385,20 +404,29 @@ export const Settings: React.FC = () => {
               </div>
 
               {srcType === 'webdav' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={srcUser}
+                      onChange={(e) => setSrcUser(e.target.value)}
+                      placeholder="WebDAV 用户名（如 Alist 账号）"
+                      className="px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
+                    />
+                    <input
+                      type="password"
+                      value={srcPass}
+                      onChange={(e) => setSrcPass(e.target.value)}
+                      placeholder="WebDAV 密码 / 应用专用密钥"
+                      className="px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
+                    />
+                  </div>
                   <input
                     type="text"
-                    value={srcUser}
-                    onChange={(e) => setSrcUser(e.target.value)}
-                    placeholder="WebDAV 用户名（可选）"
-                    className="px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
-                  />
-                  <input
-                    type="password"
-                    value={srcPass}
-                    onChange={(e) => setSrcPass(e.target.value)}
-                    placeholder="WebDAV 密码 / 应用专用密钥（可选）"
-                    className="px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
+                    value={srcScanRoots}
+                    onChange={(e) => setSrcScanRoots(e.target.value)}
+                    placeholder="扫描根目录列表（逗号分隔，例如：/电影, /剧集；留空默认扫描根目录 /）"
+                    className="w-full px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/50"
                   />
                 </div>
               )}
@@ -543,20 +571,34 @@ export const Settings: React.FC = () => {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            onClick={() =>
-                              navigate(
-                                `/web?url=${encodeURIComponent(src.url)}&title=${encodeURIComponent(
-                                  src.name
-                                )}`
-                              )
-                            }
-                            title="在内置 WebView 中打开浏览"
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-xs text-sky-200 flex items-center gap-1"
-                          >
-                            <Globe className="w-3.5 h-3.5" />
-                            浏览
-                          </button>
+                          {src.type === 'webdav' ? (
+                            <button
+                              onClick={() => void startLibraryScan({ sourceId: src.id })}
+                              disabled={scanProgress?.running}
+                              title="递归扫描该 WebDAV 源并自动刮削 TMDB"
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-xs text-sky-200 flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${scanProgress?.running ? 'animate-spin' : ''}`}
+                              />
+                              扫描入库
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() =>
+                                navigate(
+                                  `/web?url=${encodeURIComponent(src.url)}&title=${encodeURIComponent(
+                                    src.name
+                                  )}`
+                                )
+                              }
+                              title="在内置 WebView 中打开浏览"
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-xs text-sky-200 flex items-center gap-1"
+                            >
+                              <Globe className="w-3.5 h-3.5" />
+                              浏览
+                            </button>
+                          )}
                           <button
                             onClick={() => void handleTestSource(src)}
                             disabled={testingId === src.id}
@@ -660,26 +702,68 @@ export const Settings: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-3">
               <div className="text-sm font-medium text-zinc-100">
-                TMDB API Key（可选 · 自动刮削高清海报、剧照、评分与演员表）
+                TMDB 刮削引擎（自动拉取高清海报、背景剧照、中文简介、评分、演员与分集简介）
               </div>
-              <div className="flex items-center gap-2 max-w-xl">
-                <input
-                  type="password"
-                  value={tmdbKey}
-                  onChange={(e) => setTmdbKey(e.target.value)}
-                  placeholder="输入 TMDB v3 API Key（留空则仅展示片源自带信息）"
-                  className="flex-1 px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-zinc-100"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-w-3xl">
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-zinc-400 mb-1">TMDB v3 API Key</label>
+                  <input
+                    type="password"
+                    value={tmdbKey}
+                    onChange={(e) => setTmdbKey(e.target.value)}
+                    placeholder="输入免费的 TMDB v3 API Key"
+                    className="w-full px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    TMDB API 接口镜像/代理（可选，解决国内访问慢）
+                  </label>
+                  <input
+                    type="text"
+                    value={tmdbApiBase}
+                    onChange={(e) => setTmdbApiBase(e.target.value)}
+                    placeholder="默认 https://api.themoviedb.org/3"
+                    className="w-full px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    TMDB 图片代理地址（可选）
+                  </label>
+                  <input
+                    type="text"
+                    value={tmdbImgBase}
+                    onChange={(e) => setTmdbImgBase(e.target.value)}
+                    placeholder="默认 https://image.tmdb.org/t/p"
+                    className="w-full px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-zinc-100"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
                 <button
                   onClick={async () => {
-                    await updateSettings({ tmdbApiKey: tmdbKey.trim() });
-                    showToast('TMDB API Key 已保存', 'success');
+                    await updateSettings({
+                      tmdbApiKey: tmdbKey.trim(),
+                      tmdbApiBaseUrl: tmdbApiBase.trim() || 'https://api.themoviedb.org/3',
+                      tmdbImageBaseUrl: tmdbImgBase.trim() || 'https://image.tmdb.org/t/p',
+                    });
+                    showToast('TMDB 刮削配置已保存', 'success');
                   }}
                   className="h-9 px-4 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 font-medium"
                 >
-                  保存
+                  保存 TMDB 配置
+                </button>
+                <button
+                  onClick={() => {
+                    setTmdbApiBase('https://api.themoviedb.org/3');
+                    setTmdbImgBase('https://image.tmdb.org/t/p');
+                  }}
+                  className="h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300"
+                >
+                  恢复官方默认地址
                 </button>
               </div>
             </div>
@@ -695,16 +779,27 @@ export const Settings: React.FC = () => {
                   <Cloud className="w-4 h-4 text-sky-400" />
                   自定义数据存储目录与全量备份（含全部自定义源与规则）
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={async () => {
-                      const res = await window.prismApi?.store.exportBackup();
-                      if (res?.ok) showToast(`已导出全量备份至：${res.filePath}`, 'success');
+                      const res = await window.prismApi?.store.exportBackup({ sanitize: true });
+                      if (res?.ok)
+                        showToast(`已导出脱敏备份（不含明文密码/Key）：${res.filePath}`, 'success');
+                    }}
+                    className="h-8 px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 flex items-center gap-1"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    脱敏导出（推荐）
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const res = await window.prismApi?.store.exportBackup({ sanitize: false });
+                      if (res?.ok) showToast(`已导出完整备份：${res.filePath}`, 'success');
                     }}
                     className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 flex items-center gap-1"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    导出全量备份
+                    完整导出
                   </button>
                   <button
                     onClick={async () => {
@@ -718,6 +813,17 @@ export const Settings: React.FC = () => {
                   >
                     <Upload className="w-3.5 h-3.5" />
                     导入恢复
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await window.prismApi?.library.clear();
+                      await refreshLibrary();
+                      showToast('已清空本地海报墙缓存，可随时重新扫描', 'info');
+                    }}
+                    className="h-8 px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    清空海报墙
                   </button>
                 </div>
               </div>

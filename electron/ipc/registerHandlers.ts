@@ -14,7 +14,14 @@ import {
 } from '../services/customSourceParser';
 import { aggregateSearch, fetchHomeCatalog } from '../services/searchAggregator';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
-import { scrapeTmdbMetadata } from '../services/tmdbService';
+import {
+  fetchTmdbDetailById,
+  scrapeTmdbMetadata,
+  searchTmdbCandidates,
+} from '../services/tmdbService';
+import { libraryStoreService } from '../services/libraryStoreService';
+import { listWebDavDirectory, webdavScanner } from '../services/webdavScanner';
+import { webdavProxyService } from '../services/webdavProxyService';
 import { dlnaService } from '../services/dlnaService';
 import { cacheService } from '../services/cacheService';
 import {
@@ -148,8 +155,8 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     return storeService.saveMediaPref(pref);
   });
 
-  ipcMain.handle('store:exportBackup', async () => {
-    const snapshot = storeService.exportBackup();
+  ipcMain.handle('store:exportBackup', async (_e, options?: { sanitize?: boolean }) => {
+    const snapshot = storeService.exportBackup(options);
     return exportJsonDialog(controls.getWindow(), `prismplay-backup-${Date.now()}.json`, snapshot);
   });
 
@@ -186,7 +193,11 @@ export function registerIpcHandlers(controls: MainWindowControls) {
             : 'json_api',
         url: s.url!.trim(),
         enabled: s.enabled !== false,
-        role: s.role === 'search_only' ? 'search_only' : 'main',
+        role:
+          s.role === 'search_only' || s.role === 'webview_only'
+            ? s.role
+            : 'main',
+        scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots : undefined,
         searchUrlTemplate: s.searchUrlTemplate?.trim() || undefined,
         parseRules: s.parseRules,
         username: s.username,
@@ -250,10 +261,81 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     return testRoutesSpeed(targets);
   });
 
-  // ---- TMDB 元数据刮削 ----
+  // ---- TMDB 元数据刮削与手动重匹配 ----
   ipcMain.handle('tmdb:scrape', async (_e, title: string, year?: string) => {
     return scrapeTmdbMetadata(title, year);
   });
+
+  ipcMain.handle(
+    'tmdb:search',
+    async (_e, query: string, preferredType?: 'movie' | 'tv') => {
+      return searchTmdbCandidates(query, preferredType);
+    }
+  );
+
+  ipcMain.handle(
+    'tmdb:getDetail',
+    async (_e, mediaType: 'movie' | 'tv', tmdbId: number, seasons?: number[]) => {
+      return fetchTmdbDetailById(mediaType, tmdbId, seasons);
+    }
+  );
+
+  // ---- 本地媒体库（WebDAV 递归扫描 + TMDB 海报墙）----
+  ipcMain.handle('library:getItems', () => libraryStoreService.getAllItemsWithEpisodes());
+  ipcMain.handle('library:getItem', (_e, itemId: string) =>
+    libraryStoreService.getItemById(itemId)
+  );
+  ipcMain.handle(
+    'library:scan',
+    async (_e, options?: { sourceId?: string; forceFull?: boolean }) => {
+      return webdavScanner.scanWebDavSources(controls.getWindow(), options);
+    }
+  );
+  ipcMain.handle('library:getScanProgress', () => webdavScanner.getProgress());
+  ipcMain.handle(
+    'library:rematchTmdb',
+    async (_e, itemId: string, mediaType: 'movie' | 'tv', tmdbId: number) => {
+      const existing = libraryStoreService.getItemById(itemId);
+      const seasons = existing
+        ? Array.from(new Set(existing.episodes.map((ep) => ep.seasonNumber || 1)))
+        : [1];
+      const meta = await fetchTmdbDetailById(mediaType, tmdbId, seasons);
+      if (!meta) return { ok: false, message: '无法从 TMDB 拉取该条目详情' };
+      const updated = libraryStoreService.applyTmdbMetadataToItem(itemId, meta);
+      return { ok: Boolean(updated), item: updated };
+    }
+  );
+  ipcMain.handle('library:removeSource', (_e, sourceId: string) => {
+    libraryStoreService.removeSourceItems(sourceId);
+    return true;
+  });
+  ipcMain.handle('library:clear', () => {
+    libraryStoreService.clearLibrary();
+    return true;
+  });
+
+  // ---- WebDAV 原始目录浏览、302 鉴权隔离代理与外挂字幕自动转码缓存 ----
+  ipcMain.handle(
+    'webdav:listDir',
+    async (_e, sourceId: string, dirPathOrUrl?: string) => {
+      const source = storeService.getSources().find((s) => s.id === sourceId);
+      if (!source || source.type !== 'webdav') {
+        throw new Error('未找到对应的 WebDAV 数据源');
+      }
+      return listWebDavDirectory(source, dirPathOrUrl);
+    }
+  );
+
+  ipcMain.handle('webdav:getPlayUrl', async (_e, sourceId: string, rawUrl: string) => {
+    return webdavProxyService.createPlayableProxyUrl(sourceId, rawUrl);
+  });
+
+  ipcMain.handle(
+    'webdav:fetchSubtitle',
+    async (_e, sourceId: string, subtitleUrl: string, name: string, ext: string) => {
+      return webdavProxyService.fetchAndCacheSubtitle(sourceId, subtitleUrl, name, ext);
+    }
+  );
 
   // ---- 截图与本地文件选择 ----
   ipcMain.handle('media:saveScreenshot', (_e, title: string, dataUrl: string) => {

@@ -15,6 +15,7 @@ import { storeService } from './services/storeService';
 import { registerIpcHandlers } from './ipc/registerHandlers';
 import { updaterService } from './services/updaterService';
 import { dlnaService } from './services/dlnaService';
+import { webdavProxyService } from './services/webdavProxyService';
 
 // 根据设置决定是否关闭硬件解码（需在 app.whenReady 前调用）
 const initialSettings = storeService.getSettings();
@@ -288,6 +289,7 @@ if (!gotLock) {
     isQuitting = true;
     setPowerSaveBlocker(false);
     dlnaService.destroy();
+    webdavProxyService.close();
   });
 
   app.on('will-quit', () => {

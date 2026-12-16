@@ -45,5 +45,31 @@
       "mediaUrlField": ""
     },
     "enabled": false
+  },
+  {
+    "id": "demo-html-maccms",
+    "name": "示例 MacCMS 网页采集源",
+    "type": "html",
+    "role": "main",
+    "engine": "maccms",
+    "url": "https://example.com/",
+    "searchUrl": "https://example.com/vodsearch/{keyword}-------------.html",
+    "enabled": false
+  },
+  {
+    "id": "demo-html-fourk",
+    "name": "示例 4K 影视网页采集源（内嵌播放器）",
+    "type": "html",
+    "role": "main",
+    "engine": "fourk",
+    "url": "https://www.4kvms.net/",
+    "enabled": false
+  },
+  {
+    "id": "demo-embed-site",
+    "name": "示例内置浏览器站点（登录 / 验证 / 特殊播放器）",
+    "type": "embed",
+    "url": "https://example.com/",
+    "enabled": false
   }
 ]

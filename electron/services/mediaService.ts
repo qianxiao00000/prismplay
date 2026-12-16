@@ -61,15 +61,52 @@ export async function pickLocalSubtitle(
   return readSubtitleFile(filePath);
 }
 
-export function readSubtitleFile(filePath: string): { name: string; content: string; ext: string } | null {
+/**
+ * 自动检测字幕字节流编码并转为 UTF-8（支持 UTF-8 / UTF-16 BOM / GBK / GB18030）
+ */
+export function decodeSubtitleBuffer(raw: Buffer): { text: string; encoding: string } {
+  if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+    return { text: raw.subarray(3).toString('utf-8'), encoding: 'utf-8-bom' };
+  }
+  if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
+    return {
+      text: new TextDecoder('utf-16le').decode(raw.subarray(2)),
+      encoding: 'utf-16le',
+    };
+  }
+  if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
+    return {
+      text: new TextDecoder('utf-16be').decode(raw.subarray(2)),
+      encoding: 'utf-16be',
+    };
+  }
+
+  // 严格 UTF-8 校验，失败则自动用 GB18030（超集涵盖 GBK/GB2312）转码为 UTF-8
+  try {
+    const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    return { text: utf8.replace(/^\uFEFF/, ''), encoding: 'utf-8' };
+  } catch {
+    try {
+      const gbk = new TextDecoder('gb18030', { fatal: false }).decode(raw);
+      return { text: gbk.replace(/^\uFEFF/, ''), encoding: 'gb18030' };
+    } catch {
+      return { text: raw.toString('utf-8').replace(/^\uFEFF/, ''), encoding: 'utf-8-fallback' };
+    }
+  }
+}
+
+export function readSubtitleFile(
+  filePath: string
+): { name: string; content: string; ext: string; encoding?: string } | null {
   try {
     const raw = fs.readFileSync(filePath);
-    const content = raw.toString('utf-8').replace(/^\uFEFF/, '');
+    const { text, encoding } = decodeSubtitleBuffer(raw);
     const ext = path.extname(filePath).toLowerCase().replace('.', '');
     return {
       name: path.basename(filePath),
-      content,
+      content: text,
       ext,
+      encoding,
     };
   } catch {
     return null;

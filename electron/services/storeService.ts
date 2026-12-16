@@ -5,7 +5,7 @@ import path from 'path';
 
 export type SourceType = 'json_api' | 'm3u' | 'webdav' | 'custom_web';
 
-export type SourceRole = 'main' | 'search_only';
+export type SourceRole = 'main' | 'search_only' | 'webview_only';
 
 export interface CustomParseRules {
   mode?: 'auto' | 'css' | 'json';
@@ -24,6 +24,7 @@ export interface SourceConfig {
   url: string;
   enabled: boolean;
   role?: SourceRole;
+  scanRoots?: string[];
   searchUrlTemplate?: string;
   parseRules?: CustomParseRules;
   username?: string;
@@ -105,6 +106,8 @@ export interface MediaPreference {
 export interface AppSettings {
   hardwareAcceleration: boolean;
   tmdbApiKey: string;
+  tmdbApiBaseUrl: string;
+  tmdbImageBaseUrl: string;
   bossKey: string;
   minimizeToTray: boolean;
   customDataDir: string;
@@ -131,6 +134,8 @@ interface BootstrapSchema {
 export const DEFAULT_SETTINGS: AppSettings = {
   hardwareAcceleration: true,
   tmdbApiKey: '',
+  tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
+  tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
   bossKey: 'Alt+B',
   minimizeToTray: true,
   customDataDir: '',
@@ -372,9 +377,22 @@ class StoreService {
     return pref;
   }
 
-  // 全量备份导入导出
-  exportBackup(): StoreSchema {
-    return this.getAll();
+  // 全量备份导入导出（默认脱敏，不导出明文密码与 TMDB Key）
+  exportBackup(options?: { sanitize?: boolean }): StoreSchema {
+    const snapshot = this.getAll();
+    const sanitize = options?.sanitize !== false;
+    if (!sanitize) return snapshot;
+    return {
+      ...snapshot,
+      sources: snapshot.sources.map((s) => ({
+        ...s,
+        password: s.password ? '' : undefined,
+      })),
+      settings: {
+        ...snapshot.settings,
+        tmdbApiKey: '',
+      },
+    };
   }
 
   importBackup(data: Partial<StoreSchema>): StoreSchema {

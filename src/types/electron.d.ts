@@ -7,13 +7,17 @@ import {
   DlnaDeviceInfo,
   FavoriteItem,
   HistoryItem,
+  LibraryItemWithEpisodes,
+  LibraryScanProgress,
   MediaPreference,
   RouteSpeedResult,
   SourceConfig,
   SourceHealthCheckItem,
   StoreSchema,
   TmdbMetadata,
+  TmdbSearchCandidate,
   UpdateStatePayload,
+  WebDavEntry,
 } from './media';
 
 export interface PrismApi {
@@ -53,7 +57,8 @@ export interface PrismApi {
     clearFavorites: () => Promise<FavoriteItem[]>;
     getMediaPref: (mediaKey: string) => Promise<MediaPreference>;
     saveMediaPref: (pref: MediaPreference) => Promise<MediaPreference>;
-    exportBackup: () => Promise<{ ok: boolean; filePath?: string }>;
+    exportBackup: (options?: { sanitize?: boolean }) =>
+      Promise<{ ok: boolean; filePath?: string }>;
     importBackup: () => Promise<{ ok: boolean; data?: StoreSchema; message?: string }>;
     exportSources: () => Promise<{ ok: boolean; filePath?: string }>;
     importSources: () => Promise<{
@@ -84,6 +89,43 @@ export interface PrismApi {
   };
   tmdb: {
     scrape: (title: string, year?: string) => Promise<TmdbMetadata | null>;
+    search: (query: string, preferredType?: 'movie' | 'tv') => Promise<TmdbSearchCandidate[]>;
+    getDetail: (
+      mediaType: 'movie' | 'tv',
+      tmdbId: number,
+      seasons?: number[]
+    ) => Promise<TmdbMetadata | null>;
+  };
+  library: {
+    getItems: () => Promise<LibraryItemWithEpisodes[]>;
+    getItem: (itemId: string) => Promise<LibraryItemWithEpisodes | null>;
+    scan: (options?: { sourceId?: string; forceFull?: boolean }) => Promise<LibraryScanProgress>;
+    getScanProgress: () => Promise<LibraryScanProgress>;
+    rematchTmdb: (
+      itemId: string,
+      mediaType: 'movie' | 'tv',
+      tmdbId: number
+    ) => Promise<{ ok: boolean; item?: LibraryItemWithEpisodes | null; message?: string }>;
+    removeSource: (sourceId: string) => Promise<boolean>;
+    clear: () => Promise<boolean>;
+    onScanProgress: (cb: (progress: LibraryScanProgress) => void) => () => void;
+  };
+  webdav: {
+    listDir: (sourceId: string, dirPathOrUrl?: string) => Promise<WebDavEntry[]>;
+    getPlayUrl: (sourceId: string, rawUrl: string) => Promise<string>;
+    fetchSubtitle: (
+      sourceId: string,
+      subtitleUrl: string,
+      name: string,
+      ext: string
+    ) => Promise<{
+      ok: boolean;
+      name: string;
+      ext: string;
+      content?: string;
+      encoding?: string;
+      message?: string;
+    }>;
   };
   media: {
     saveScreenshot: (
