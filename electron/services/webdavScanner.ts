@@ -151,24 +151,35 @@ function parsePropfindXml(
     });
   }
 
-  // 自动将同目录同前缀的外挂字幕关联到视频条目
+  // 自动将同目录外挂字幕关联到视频条目：
+  // 1. 若同目录仅 1 个视频（典型「一电影一文件夹」），挂载同目录全部字幕
+  // 2. 多视频目录优先匹配同前缀，其余字幕也保留为兜底候选
+  const videoFiles = entries.filter((e) => e.isVideo);
   const subFiles = entries.filter((e) => e.isSubtitle);
   for (const entry of entries) {
     if (!entry.isVideo) continue;
     const videoBase = stripExt(entry.name).toLowerCase();
-    const matchedSubs: ExternalSubtitleTrack[] = subFiles
-      .filter((sub) => {
-        const subBase = stripExt(sub.name).toLowerCase();
-        return subBase === videoBase || subBase.startsWith(`${videoBase}.`) || subBase.startsWith(`${videoBase}_`) || subBase.startsWith(`${videoBase}-`);
-      })
-      .map((sub) => ({
-        name: sub.name,
-        ext: sub.ext,
-        url: sub.rawUrl,
-        filePath: sub.filePath,
-        sourceId,
-      }));
-    entry.subtitles = matchedSubs;
+    const matchedRaw =
+      videoFiles.length === 1
+        ? subFiles
+        : subFiles.filter((sub) => {
+            const subBase = stripExt(sub.name).toLowerCase();
+            return (
+              subBase === videoBase ||
+              subBase.startsWith(`${videoBase}.`) ||
+              subBase.startsWith(`${videoBase}_`) ||
+              subBase.startsWith(`${videoBase}-`) ||
+              videoBase.includes(subBase)
+            );
+          });
+
+    entry.subtitles = matchedRaw.map((sub) => ({
+      name: sub.name,
+      ext: sub.ext,
+      url: sub.rawUrl,
+      filePath: sub.filePath,
+      sourceId,
+    }));
   }
 
   // 排序：文件夹在前，再按名称自然排序
@@ -545,14 +556,17 @@ class WebDavScannerService {
 
             const cacheKey = `${info.mediaType}_${info.title.toLowerCase()}_${info.year || ''}`;
             let meta = libraryStoreService.getCachedTmdb(cacheKey);
-            if (meta === undefined) {
+            // 绝不信任历史 null 失败缓存，未命中或之前失败则重新请求 TMDB
+            if (!meta) {
               meta = await scrapeTmdbMetadata(
                 info.title,
                 info.year,
                 info.mediaType,
                 Array.from(info.seasons)
               );
-              libraryStoreService.setCachedTmdb(cacheKey, meta);
+              if (meta) {
+                libraryStoreService.setCachedTmdb(cacheKey, meta);
+              }
             }
 
             if (meta) {

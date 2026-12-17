@@ -110,6 +110,17 @@ export const Settings: React.FC = () => {
     }
   }, [tab, settings.alistExePath]);
 
+  const [tmdbTesting, setTmdbTesting] = useState(false);
+  const [detectedPlayers, setDetectedPlayers] = useState<Array<{ name: string; exePath: string }>>([]);
+
+  useEffect(() => {
+    if (tab === 'general') {
+      void window.prismApi?.externalPlayer.detect().then((list) => {
+        if (list) setDetectedPlayers(list);
+      });
+    }
+  }, [tab]);
+
   // 离线缓存列表
   const [cacheInfo, setCacheInfo] = useState<{
     items: CachedMediaItem[];
@@ -896,7 +907,7 @@ export const Settings: React.FC = () => {
                   />
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={async () => {
                     await updateSettings({
@@ -911,6 +922,28 @@ export const Settings: React.FC = () => {
                   保存 TMDB 配置
                 </button>
                 <button
+                  disabled={tmdbTesting}
+                  onClick={async () => {
+                    setTmdbTesting(true);
+                    try {
+                      await updateSettings({
+                        tmdbApiKey: tmdbKey.trim(),
+                        tmdbApiBaseUrl: tmdbApiBase.trim() || 'https://api.themoviedb.org/3',
+                        tmdbImageBaseUrl: tmdbImgBase.trim() || 'https://image.tmdb.org/t/p',
+                      });
+                      const res = await window.prismApi?.tmdb.test();
+                      if (res) {
+                        showToast(res.message, res.ok ? 'success' : 'warning');
+                      }
+                    } finally {
+                      setTmdbTesting(false);
+                    }
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-medium disabled:opacity-50"
+                >
+                  {tmdbTesting ? '正在测试 TMDB…' : '测试 TMDB 连通性'}
+                </button>
+                <button
                   onClick={() => {
                     setTmdbApiBase('https://api.themoviedb.org/3');
                     setTmdbImgBase('https://image.tmdb.org/t/p');
@@ -920,6 +953,64 @@ export const Settings: React.FC = () => {
                   恢复官方默认地址
                 </button>
               </div>
+            </div>
+
+            <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+              <div>
+                <div className="text-sm font-medium text-zinc-100">
+                  外部专业播放器（PotPlayer / MPV / VLC · 专治 MKV 无声与内封字幕）
+                </div>
+                <p className="text-zinc-400 mt-0.5">
+                  内置浏览器内核不支持 AC3/DTS 杜比音轨及 MKV 内封字幕；绑定外部播放器后，播放页可一键满速唤起并自动挂载外挂字幕
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 max-w-2xl">
+                <input
+                  type="text"
+                  readOnly
+                  value={settings.externalPlayerPath || ''}
+                  placeholder="留空将自动探测本机 PotPlayer / MPV / VLC"
+                  className="flex-1 min-w-[220px] px-3 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-200"
+                />
+                <button
+                  onClick={async () => {
+                    const picked = await window.prismApi?.externalPlayer.pick();
+                    if (picked) {
+                      await updateSettings({ externalPlayerPath: picked });
+                      showToast(`已设置外部播放器：${picked}`, 'success');
+                    }
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 flex items-center gap-1.5"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  选择播放器 .exe
+                </button>
+                {settings.externalPlayerPath && (
+                  <button
+                    onClick={() => void updateSettings({ externalPlayerPath: '' })}
+                    className="h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+              {detectedPlayers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                  <span>已自动检测到：</span>
+                  {detectedPlayers.map((p) => (
+                    <button
+                      key={p.exePath}
+                      onClick={() => {
+                        void updateSettings({ externalPlayerPath: p.exePath });
+                        showToast(`已选用 ${p.name}`, 'success');
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-sky-500/25 text-zinc-200"
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

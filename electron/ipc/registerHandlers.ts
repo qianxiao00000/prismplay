@@ -18,7 +18,13 @@ import {
   fetchTmdbDetailById,
   scrapeTmdbMetadata,
   searchTmdbCandidates,
+  testTmdbConnection,
 } from '../services/tmdbService';
+import {
+  detectInstalledPlayers,
+  launchExternalPlayer,
+  pickExternalPlayerExe,
+} from '../services/externalPlayerService';
 import { libraryStoreService } from '../services/libraryStoreService';
 import { listWebDavDirectory, webdavScanner } from '../services/webdavScanner';
 import { webdavProxyService } from '../services/webdavProxyService';
@@ -263,6 +269,7 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
 
   // ---- TMDB 元数据刮削与手动重匹配 ----
+  ipcMain.handle('tmdb:test', async () => testTmdbConnection());
   ipcMain.handle('tmdb:scrape', async (_e, title: string, year?: string) => {
     return scrapeTmdbMetadata(title, year);
   });
@@ -381,6 +388,20 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
   ipcMain.handle('alist:stop', () => alistManager.stop());
   ipcMain.handle('alist:pickExe', () => alistManager.pickExe(controls.getWindow()));
+
+  // ---- 外部播放器一键直连（PotPlayer / MPV / VLC，解决 MKV AC3/DTS 音频与内封字幕）----
+  ipcMain.handle('player:detectExternal', () => detectInstalledPlayers());
+  ipcMain.handle('player:pickExternal', () => pickExternalPlayerExe(controls.getWindow()));
+  ipcMain.handle(
+    'player:launchExternal',
+    (
+      _e,
+      payload: { streamUrl: string; title?: string; subtitlePath?: string; exePath?: string }
+    ) => {
+      const exePath = payload.exePath || storeService.getSettings().externalPlayerPath;
+      return launchExternalPlayer({ ...payload, exePath });
+    }
+  );
 
   // ---- App 内自动更新 ----
   ipcMain.handle('updater:check', () => updaterService.checkForUpdates(false));

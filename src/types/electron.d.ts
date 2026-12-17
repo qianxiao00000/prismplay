@@ -89,6 +89,7 @@ export interface PrismApi {
     ) => Promise<RouteSpeedResult[]>;
   };
   tmdb: {
+    test: () => Promise<{ ok: boolean; latencyMs: number; message: string }>;
     scrape: (title: string, year?: string) => Promise<TmdbMetadata | null>;
     search: (query: string, preferredType?: 'movie' | 'tv') => Promise<TmdbSearchCandidate[]>;
     getDetail: (
@@ -125,8 +126,19 @@ export interface PrismApi {
       ext: string;
       content?: string;
       encoding?: string;
+      cachedPath?: string;
       message?: string;
     }>;
+  };
+  externalPlayer: {
+    detect: () => Promise<Array<{ name: string; exePath: string }>>;
+    pick: () => Promise<string | null>;
+    launch: (payload: {
+      streamUrl: string;
+      title?: string;
+      subtitlePath?: string;
+      exePath?: string;
+    }) => Promise<{ ok: boolean; message: string }>;
   };
   media: {
     saveScreenshot: (

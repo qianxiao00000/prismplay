@@ -329,6 +329,7 @@ class WebDavProxyService {
     ext: string;
     content?: string;
     encoding?: string;
+    cachedPath?: string;
     message?: string;
   }> {
     try {
@@ -342,7 +343,14 @@ class WebDavProxyService {
 
       if (fs.existsSync(cachedPath)) {
         const cachedText = fs.readFileSync(cachedPath, 'utf-8');
-        return { ok: true, name, ext, content: cachedText, encoding: 'utf-8 (cached)' };
+        return {
+          ok: true,
+          name,
+          ext,
+          content: cachedText,
+          encoding: 'utf-8 (cached)',
+          cachedPath,
+        };
       }
 
       const source = storeService.getSources().find((s) => s.id === sourceId);
@@ -363,7 +371,7 @@ class WebDavProxyService {
       const { text, encoding } = decodeSubtitleBuffer(buffer);
       fs.writeFileSync(cachedPath, text, 'utf-8');
 
-      return { ok: true, name, ext, content: text, encoding };
+      return { ok: true, name, ext, content: text, encoding, cachedPath };
     } catch (err) {
       return {
         ok: false,

@@ -72,6 +72,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
   alistExePath: '',
   alistAutoStart: true,
+  externalPlayerPath: '',
   bossKey: 'Alt+B',
   minimizeToTray: true,
   customDataDir: '',

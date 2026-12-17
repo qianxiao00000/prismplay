@@ -89,6 +89,7 @@ const prismApi = {
 
   // TMDB 元数据刮削与手动重匹配
   tmdb: {
+    test: () => ipcRenderer.invoke('tmdb:test'),
     scrape: (title: string, year?: string) => ipcRenderer.invoke('tmdb:scrape', title, year),
     search: (query: string, preferredType?: 'movie' | 'tv') =>
       ipcRenderer.invoke('tmdb:search', query, preferredType),
@@ -166,6 +167,18 @@ const prismApi = {
     start: (exePath?: string) => ipcRenderer.invoke('alist:start', exePath),
     stop: () => ipcRenderer.invoke('alist:stop'),
     pickExe: () => ipcRenderer.invoke('alist:pickExe') as Promise<string | null>,
+  },
+
+  // 外部播放器（PotPlayer / MPV / VLC）
+  externalPlayer: {
+    detect: () => ipcRenderer.invoke('player:detectExternal'),
+    pick: () => ipcRenderer.invoke('player:pickExternal') as Promise<string | null>,
+    launch: (payload: {
+      streamUrl: string;
+      title?: string;
+      subtitlePath?: string;
+      exePath?: string;
+    }) => ipcRenderer.invoke('player:launchExternal', payload),
   },
 
   // 自动更新

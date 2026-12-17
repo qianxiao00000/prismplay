@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from './sourceManager';
+import { net } from 'electron';
 import { storeService } from './storeService';
 
 export interface TmdbCastMember {
@@ -54,6 +54,75 @@ function getTmdbConfig(): { apiKey: string; apiBase: string; imageBase: string }
   return { apiKey, apiBase, imageBase };
 }
 
+/**
+ * 使用 Electron 原生 net.fetch（自动继承 Windows 系统代理 / Clash / PAC），
+ * 只要浏览器能访问 TMDB，主进程就能同样稳定访问
+ */
+async function tmdbFetchJson(url: string, timeoutMs = 10000): Promise<{
+  ok: boolean;
+  status: number;
+  json?: Record<string, unknown>;
+  error?: string;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await net.fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'PrismPlay/1.2',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    }
+    const json = (await res.json()) as Record<string, unknown>;
+    return { ok: true, status: res.status, json };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : '网络请求失败',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function testTmdbConnection(): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}> {
+  const { apiKey, apiBase } = getTmdbConfig();
+  if (!apiKey) {
+    return { ok: false, latencyMs: 0, message: '请先填写并保存 TMDB v3 API Key' };
+  }
+  const start = performance.now();
+  const url = new URL(`${apiBase}/configuration`);
+  url.searchParams.set('api_key', apiKey);
+  const res = await tmdbFetchJson(url.toString(), 10000);
+  const latencyMs = Math.round(performance.now() - start);
+
+  if (res.ok) {
+    return { ok: true, latencyMs, message: `TMDB 连通成功（延迟 ${latencyMs}ms）` };
+  }
+  if (res.status === 401) {
+    return {
+      ok: false,
+      latencyMs,
+      message: 'API Key 无效 (401)：请确认填的是 32 位 v3 API 密钥，而不是下面那段长令牌',
+    };
+  }
+  return {
+    ok: false,
+    latencyMs,
+    message: `连接失败：${res.error || '请检查网络或配置 TMDB 代理地址'}`,
+  };
+}
+
 export async function searchTmdbCandidates(
   query: string,
   preferredType?: 'movie' | 'tv'
@@ -75,11 +144,10 @@ export async function searchTmdbCandidates(
     searchUrl.searchParams.set('query', query.trim());
     searchUrl.searchParams.set('include_adult', 'false');
 
-    const res = await fetchWithTimeout(searchUrl.toString(), {}, 6500);
-    if (!res.ok) return [];
-    const json = (await res.json()) as { results?: Array<Record<string, unknown>> };
-    const list = json.results || [];
+    const res = await tmdbFetchJson(searchUrl.toString(), 10000);
+    if (!res.ok || !res.json) return [];
 
+    const list = (res.json.results || []) as Array<Record<string, unknown>>;
     return list
       .filter((item) => {
         if (preferredType) return true;
@@ -123,9 +191,9 @@ export async function fetchTmdbDetailById(
     detailUrl.searchParams.set('language', 'zh-CN');
     detailUrl.searchParams.set('append_to_response', 'credits');
 
-    const detailRes = await fetchWithTimeout(detailUrl.toString(), {}, 6500);
-    if (!detailRes.ok) return null;
-    const detail = (await detailRes.json()) as Record<string, unknown>;
+    const detailRes = await tmdbFetchJson(detailUrl.toString(), 10000);
+    if (!detailRes.ok || !detailRes.json) return null;
+    const detail = detailRes.json;
 
     const credits = (detail.credits || {}) as { cast?: Array<Record<string, unknown>> };
     const cast: TmdbCastMember[] = (credits.cast || []).slice(0, 12).map((c) => ({
@@ -149,12 +217,10 @@ export async function fetchTmdbDetailById(
           const seasonUrl = new URL(`${apiBase}/tv/${tmdbId}/season/${sNum}`);
           seasonUrl.searchParams.set('api_key', apiKey);
           seasonUrl.searchParams.set('language', 'zh-CN');
-          const seasonRes = await fetchWithTimeout(seasonUrl.toString(), {}, 5000);
-          if (seasonRes.ok) {
-            const seasonJson = (await seasonRes.json()) as {
-              episodes?: Array<Record<string, unknown>>;
-            };
-            (seasonJson.episodes || []).forEach((ep) => {
+          const seasonRes = await tmdbFetchJson(seasonUrl.toString(), 8000);
+          if (seasonRes.ok && seasonRes.json) {
+            const eps = (seasonRes.json.episodes || []) as Array<Record<string, unknown>>;
+            eps.forEach((ep) => {
               episodes.push({
                 seasonNumber: sNum,
                 episodeNumber: Number(ep.episode_number || 0),

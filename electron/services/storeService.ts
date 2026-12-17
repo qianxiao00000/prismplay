@@ -110,6 +110,7 @@ export interface AppSettings {
   tmdbImageBaseUrl: string;
   alistExePath: string;
   alistAutoStart: boolean;
+  externalPlayerPath: string;
   bossKey: string;
   minimizeToTray: boolean;
   customDataDir: string;
@@ -140,6 +141,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
   alistExePath: '',
   alistAutoStart: true,
+  externalPlayerPath: '',
   bossKey: 'Alt+B',
   minimizeToTray: true,
   customDataDir: '',

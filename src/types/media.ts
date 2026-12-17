@@ -180,6 +180,7 @@ export interface AppSettings {
   tmdbImageBaseUrl: string;
   alistExePath: string;
   alistAutoStart: boolean;
+  externalPlayerPath: string;
   bossKey: string;
   minimizeToTray: boolean;
   customDataDir: string;

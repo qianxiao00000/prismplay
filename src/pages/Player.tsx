@@ -7,6 +7,7 @@ import {
   Camera,
   Cast,
   Download,
+  ExternalLink,
   FastForward,
   Heart,
   ListVideo,
@@ -15,6 +16,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
@@ -99,6 +101,8 @@ export const Player: React.FC = () => {
   const [embeddedAudioTracks, setEmbeddedAudioTracks] = useState<EmbeddedTrackInfo[]>([]);
   const [activeAudioTrackId, setActiveAudioTrackId] = useState<string | null>(null);
   const [resolvedPlayUrl, setResolvedPlayUrl] = useState<string>('');
+  const [activeSubLocalPath, setActiveSubLocalPath] = useState<string | undefined>(undefined);
+  const [dismissMkvHint, setDismissMkvHint] = useState(false);
 
   // 音频增强
   const [volumePercent, setVolumePercent] = useState(100);
@@ -489,6 +493,7 @@ export const Player: React.FC = () => {
         setSubtitleName(res.name);
         setSubtitleEncoding(res.encoding || 'utf-8');
         setActiveWebDavSubUrl(track.url);
+        setActiveSubLocalPath(res.cachedPath);
         setSubtitleCues(cues);
         const video = artRef.current?.video;
         if (video) {
@@ -510,6 +515,24 @@ export const Player: React.FC = () => {
     },
     [updatePref, showToast]
   );
+
+  // 一键唤起外部专业播放器（PotPlayer / MPV / VLC）播放当前本地 302 代理流 + 字幕
+  const handleLaunchExternalPlayer = useCallback(async () => {
+    const urlToPlay = resolvedPlayUrl || currentEpisode?.url;
+    if (!urlToPlay || !window.prismApi) return;
+    artRef.current?.video?.pause();
+    const res = await window.prismApi.externalPlayer.launch({
+      streamUrl: urlToPlay,
+      title: `${activePlayback?.title || 'PrismPlay'} ${currentEpisode?.title || ''}`,
+      subtitlePath: activeSubLocalPath,
+    });
+    showToast(res.message, res.ok ? 'success' : 'warning');
+  }, [resolvedPlayUrl, currentEpisode?.url, currentEpisode?.title, activePlayback?.title, activeSubLocalPath, showToast]);
+
+  // 切换剧集时重置 MKV 提示条
+  useEffect(() => {
+    setDismissMkvHint(false);
+  }, [currentEpisode?.url]);
 
   // 切换剧集时自动挂载同目录匹配到的 WebDAV 外挂字幕（优先中文字幕）
   useEffect(() => {
@@ -1277,6 +1300,15 @@ export const Player: React.FC = () => {
               </button>
 
               <button
+                onClick={() => void handleLaunchExternalPlayer()}
+                title="用外部播放器打开（PotPlayer / MPV / VLC，支持杜比/DTS 音频与 MKV 内封字幕）"
+                className="h-8 px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-200 flex items-center gap-1 text-xs"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">外部播</span>
+              </button>
+
+              <button
                 onClick={() => void captureScreenshot()}
                 title="无损截图 (S)"
                 className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-zinc-200 flex items-center gap-1 text-xs"
@@ -1339,6 +1371,31 @@ export const Player: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* MKV 音频（AC3/DTS）与内封字幕温和提示条 */}
+        {!isMiniMode &&
+          !dismissMkvHint &&
+          !slowRouteTip &&
+          /\.mkv(\?|$)/i.test(currentEpisode?.url || '') && (
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-full glass-panel shadow-glass border border-white/15 flex items-center gap-2.5 text-[11px] text-zinc-200 max-w-[92%]">
+              <span className="truncate">
+                MKV 影片若遇无声（AC3/DTS）或需读取内封字幕，建议一键切换外部播放器（PotPlayer / MPV / VLC）
+              </span>
+              <button
+                onClick={() => void handleLaunchExternalPlayer()}
+                className="px-2.5 py-1 rounded-full bg-sky-500 hover:bg-sky-400 text-white font-medium shrink-0"
+              >
+                外部播放器打开
+              </button>
+              <button
+                onClick={() => setDismissMkvHint(true)}
+                className="p-0.5 text-zinc-400 hover:text-white shrink-0"
+                title="关闭提示"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
         {/* 卡顿超过 4 秒主动推线顶部提示条 */}
         {slowRouteTip && (
