@@ -1,6 +1,7 @@
 import { HTMLElement, parse } from 'node-html-parser';
 import { CustomParseRules, RouteItem, SourceConfig } from './storeService';
 import { extractEpisodeNumber, fetchWithTimeout, MediaCatalogItem } from './sourceManager';
+import { sendWebDavPropfind } from './webdavScanner';
 
 export interface CustomDetailParseResult {
   item: MediaCatalogItem | null;
@@ -462,18 +463,35 @@ export async function batchCheckSourcesHealth(
       const src = sources[idx];
       const start = performance.now();
       try {
-        const headers: Record<string, string> = { ...(src.headers || {}) };
-        if (src.type === 'webdav' && (src.username || src.password)) {
-          headers.Authorization = `Basic ${Buffer.from(
-            `${src.username || ''}:${src.password || ''}`,
-            'utf-8'
-          ).toString('base64')}`;
+        if (src.type === 'webdav') {
+          const headers: Record<string, string> = { ...(src.headers || {}) };
+          if (src.username || src.password) {
+            headers.Authorization = `Basic ${Buffer.from(
+              `${src.username || ''}:${src.password || ''}`,
+              'utf-8'
+            ).toString('base64')}`;
+          }
+          const davRes = await sendWebDavPropfind(src.url, headers, 10000);
+          const latencyMs = Math.max(1, Math.round(performance.now() - start));
+          const ok = davRes.status >= 200 && davRes.status < 300;
+          results[idx] = {
+            id: src.id,
+            name: src.name,
+            url: src.url,
+            ok,
+            latencyMs,
+            status: davRes.status,
+            message: ok
+              ? `WebDAV 可连通 (${davRes.status})`
+              : davRes.status === 401
+              ? '账号或密码错误 (401)'
+              : `返回 HTTP ${davRes.status}`,
+          };
+          continue;
         }
-        const res = await fetchWithTimeout(
-          src.url,
-          { method: src.type === 'webdav' ? 'PROPFIND' : 'GET', headers },
-          4500
-        );
+
+        const headers: Record<string, string> = { ...(src.headers || {}) };
+        const res = await fetchWithTimeout(src.url, { method: 'GET', headers }, 4500);
         try {
           await res.body?.cancel();
         } catch {

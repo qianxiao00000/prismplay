@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron';
-import { fetchWithTimeout } from './sourceManager';
+import http from 'http';
+import https from 'https';
 import { SourceConfig, storeService } from './storeService';
 import { parseMediaFilename } from './mediaFilenameParser';
 import {
@@ -178,12 +179,96 @@ function parsePropfindXml(
 }
 
 /**
+ * 使用 Node 原生 http/https 发送标准 WebDAV PROPFIND 请求：
+ * - 天然绕过系统代理对 127.0.0.1 / 局域网 NAS 的拦截
+ * - 100% 兼容 PROPFIND 方法与 207 Multi-Status 响应
+ * - 返回清晰可读的中文网络错误原因（ECONNREFUSED / 超时 / 401 等）
+ */
+export function sendWebDavPropfind(
+  targetUrl: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000,
+  redirectsLeft = 3
+): Promise<{ status: number; body: string; finalUrl: string }> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      reject(new Error('WebDAV 地址格式无效'));
+      return;
+    }
+
+    const isHttps = parsed.protocol === 'https:';
+    const lib = isHttps ? https : http;
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': 'PrismPlay/1.2',
+      Depth: '1',
+      'Content-Length': '0',
+      ...headers,
+    };
+
+    const req = lib.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (isHttps ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'PROPFIND',
+        headers: reqHeaders,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const location = res.headers.location;
+
+        if (status >= 300 && status < 400 && location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(location, parsed).toString();
+          sendWebDavPropfind(nextUrl, headers, timeoutMs, redirectsLeft - 1)
+            .then(resolve)
+            .catch(reject);
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            status,
+            body: Buffer.concat(chunks).toString('utf-8'),
+            finalUrl: targetUrl,
+          });
+        });
+        res.on('error', (err) => reject(err));
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`连接超时（>${Math.round(timeoutMs / 1000)}秒），请检查 Alist/网盘响应速度`));
+    });
+
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ECONNREFUSED') {
+        reject(new Error(`连接被拒绝 (${parsed.host})：请确认 Alist 终端窗口正在运行且端口正确`));
+      } else if (err.code === 'ENOTFOUND') {
+        reject(new Error(`无法解析域名：${parsed.hostname}`));
+      } else {
+        reject(new Error(err.message || 'WebDAV 网络请求失败'));
+      }
+    });
+
+    req.end();
+  });
+}
+
+/**
  * 列出指定 WebDAV 目录单层内容（供文件浏览页与递归扫描共用）
  */
 export async function listWebDavDirectory(
   source: SourceConfig,
   dirPathOrUrl?: string,
-  timeoutMs = 10000
+  timeoutMs = 15000
 ): Promise<WebDavEntry[]> {
   const targetUrl =
     dirPathOrUrl && /^https?:\/\//i.test(dirPathOrUrl)
@@ -197,21 +282,22 @@ export async function listWebDavDirectory(
   const auth = makeBasicAuth(source);
   if (auth) headers.Authorization = auth;
 
-  const res = await fetchWithTimeout(
-    targetUrl,
-    {
-      method: 'PROPFIND',
-      headers,
-    },
-    timeoutMs
-  );
+  const res = await sendWebDavPropfind(targetUrl, headers, timeoutMs);
 
-  if (!res.ok) {
+  if (res.status === 401) {
+    throw new Error('WebDAV 认证失败 (401)：请检查用户名和密码是否正确，以及 Alist 用户是否勾选了 WebDAV 读取权限');
+  }
+  if (res.status === 403) {
+    throw new Error('WebDAV 无权访问 (403)：请在 Alist 用户管理中勾选 WebDAV 读取权限');
+  }
+  if (res.status === 404) {
+    throw new Error(`WebDAV 目录不存在 (404)：请检查地址或扫描路径（${targetUrl}）`);
+  }
+  if (res.status < 200 || res.status >= 300) {
     throw new Error(`WebDAV PROPFIND 失败 (HTTP ${res.status})`);
   }
 
-  const xml = await res.text();
-  return parsePropfindXml(xml, targetUrl, source.id);
+  return parsePropfindXml(res.body, res.finalUrl, source.id);
 }
 
 class WebDavScannerService {

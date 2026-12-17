@@ -2,8 +2,8 @@ import { app } from 'electron';
 import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
+import https from 'https';
 import path from 'path';
-import { Readable } from 'stream';
 import { storeService, SourceConfig } from './storeService';
 import { decodeSubtitleBuffer } from './mediaService';
 
@@ -41,7 +41,49 @@ function sameOrigin(urlA: string, urlB: string): boolean {
 }
 
 /**
+ * 使用 Node 原生 http/https 发起单跳请求（不自动跟随重定向，天然绕过代理拦截 127.0.0.1）
+ */
+function requestRaw(
+  targetUrl: string,
+  method: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000
+): Promise<{ req: http.ClientRequest; res: http.IncomingMessage }> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const isHttps = parsed.protocol === 'https:';
+    const lib = isHttps ? https : http;
+    const req = lib.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (isHttps ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => resolve({ req, res })
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('上游 WebDAV/CDN 请求超时'));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
  * 专门解决 Alist / 个人云盘 WebDAV 302 重定向的鉴权隔离代理服务：
+ * - 使用 Node 原生 http/https 直连，绕过系统代理对 127.0.0.1 的干扰
  * - 首次请求携带 WebDAV Basic Auth 向 Alist 换取 302 Location 直链
  * - 重定向到第三方网盘 CDN 域名时严格剥离 Authorization 头，防止网盘 CDN 返回 400/403
  * - 完整透传 Range 请求头，支持 4K 原画满速拖动播放
@@ -81,7 +123,7 @@ class WebDavProxyService {
       .update(`${sourceId}::${rawUrl}`)
       .digest('hex');
     this.sessions.set(token, { sourceId, rawUrl, createdAt: Date.now() });
-    // 保留原始扩展名在路径末尾，便于播放器准确识别容器类型（如 .mp4/.mkv/.m3u8）
+
     let ext = '.mp4';
     try {
       const p = new URL(rawUrl).pathname;
@@ -93,9 +135,6 @@ class WebDavProxyService {
     return `http://127.0.0.1:${port}/stream/${token}${ext}`;
   }
 
-  /**
-   * 首次携带 Basic Auth 请求 WebDAV，手动捕获 302 跳转并判断是否跨域名需剥离 Auth
-   */
   private async resolveTargetUrl(
     rawUrl: string,
     source?: SourceConfig,
@@ -111,31 +150,24 @@ class WebDavProxyService {
     let currentUrl = rawUrl;
     let stripAuth = false;
 
-    // 最多追踪 5 跳重定向；一旦离开原 WebDAV 域名，后续所有请求彻底剥离 Basic Auth
     for (let hop = 0; hop < 5; hop += 1) {
       const headers: Record<string, string> = {
         'User-Agent': DEFAULT_UA,
+        Range: 'bytes=0-0',
         ...(source?.headers || {}),
       };
       if (!stripAuth && auth) {
         headers.Authorization = auth;
       }
 
-      const probe = await fetch(currentUrl, {
-        method: 'GET',
-        headers: { ...headers, Range: 'bytes=0-0' },
-        redirect: 'manual',
-      });
+      const { req, res } = await requestRaw(currentUrl, 'GET', headers, 12000);
+      const status = res.statusCode || 0;
+      const location = res.headers.location;
+      // 探测请求读完响应头立刻释放连接
+      res.destroy();
+      req.destroy();
 
-      try {
-        await probe.body?.cancel();
-      } catch {
-        // ignore
-      }
-
-      if (probe.status >= 300 && probe.status < 400) {
-        const location = probe.headers.get('location');
-        if (!location) break;
+      if (status >= 300 && status < 400 && location) {
         const nextUrl = new URL(location, currentUrl).toString();
         if (!sameOrigin(rawUrl, nextUrl)) {
           stripAuth = true;
@@ -154,6 +186,54 @@ class WebDavProxyService {
     });
 
     return { targetUrl: currentUrl, stripAuth };
+  }
+
+  private async openUpstreamStream(
+    rawUrl: string,
+    source: SourceConfig | undefined,
+    method: string,
+    rangeHeader: string | undefined,
+    forceRefresh: boolean
+  ): Promise<{ req: http.ClientRequest; res: http.IncomingMessage }> {
+    const { targetUrl, stripAuth } = await this.resolveTargetUrl(rawUrl, source, forceRefresh);
+    const auth = makeBasicAuth(source);
+
+    let currentUrl = targetUrl;
+    let currentStrip = stripAuth;
+
+    for (let hop = 0; hop < 4; hop += 1) {
+      const headers: Record<string, string> = {
+        'User-Agent': DEFAULT_UA,
+      };
+      if (!currentStrip && source?.headers) {
+        Object.assign(headers, source.headers);
+      }
+      if (!currentStrip && auth) {
+        headers.Authorization = auth;
+      }
+      if (rangeHeader) {
+        headers.Range = rangeHeader;
+      }
+
+      const opened = await requestRaw(currentUrl, method, headers, 20000);
+      const status = opened.res.statusCode || 0;
+      const location = opened.res.headers.location;
+
+      if (status >= 300 && status < 400 && location) {
+        opened.res.destroy();
+        opened.req.destroy();
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!sameOrigin(rawUrl, nextUrl)) {
+          currentStrip = true;
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      return opened;
+    }
+
+    throw new Error('重定向次数过多');
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -184,72 +264,47 @@ class WebDavProxyService {
     }
 
     const source = storeService.getSources().find((s) => s.id === session.sourceId);
-    const auth = makeBasicAuth(source);
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
-
-    const performUpstream = async (forceRefresh: boolean) => {
-      const { targetUrl, stripAuth } = await this.resolveTargetUrl(
-        session.rawUrl,
-        source,
-        forceRefresh
-      );
-
-      const headers: Record<string, string> = {
-        'User-Agent': DEFAULT_UA,
-      };
-      if (!stripAuth && source?.headers) {
-        Object.assign(headers, source.headers);
-      }
-      if (!stripAuth && auth) {
-        headers.Authorization = auth;
-      }
-      if (req.headers.range) {
-        headers.Range = req.headers.range;
-      }
-
-      return fetch(targetUrl, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers,
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-    };
+    const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
     try {
-      let upstream = await performUpstream(false);
-      // 若网盘直链过期（401/403），强制刷新 302 链路再试一次
-      if ((upstream.status === 401 || upstream.status === 403) && !controller.signal.aborted) {
-        try {
-          await upstream.body?.cancel();
-        } catch {
-          // ignore
-        }
-        upstream = await performUpstream(true);
+      let opened = await this.openUpstreamStream(session.rawUrl, source, method, rangeHeader, false);
+      const firstStatus = opened.res.statusCode || 0;
+      if (firstStatus === 401 || firstStatus === 403) {
+        opened.res.destroy();
+        opened.req.destroy();
+        opened = await this.openUpstreamStream(session.rawUrl, source, method, rangeHeader, true);
       }
 
+      const upRes = opened.res;
+      req.on('close', () => {
+        upRes.destroy();
+        opened.req.destroy();
+      });
+
       const responseHeaders: Record<string, string> = {
-        'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
-        'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
+        'Accept-Ranges': String(upRes.headers['accept-ranges'] || 'bytes'),
+        'Content-Type': String(upRes.headers['content-type'] || 'video/mp4'),
       };
-      const contentLength = upstream.headers.get('content-length');
-      const contentRange = upstream.headers.get('content-range');
-      if (contentLength) responseHeaders['Content-Length'] = contentLength;
-      if (contentRange) responseHeaders['Content-Range'] = contentRange;
+      if (upRes.headers['content-length']) {
+        responseHeaders['Content-Length'] = String(upRes.headers['content-length']);
+      }
+      if (upRes.headers['content-range']) {
+        responseHeaders['Content-Range'] = String(upRes.headers['content-range']);
+      }
 
-      res.writeHead(upstream.status, responseHeaders);
+      res.writeHead(upRes.statusCode || 200, responseHeaders);
 
-      if (req.method === 'HEAD' || !upstream.body) {
+      if (method === 'HEAD') {
+        upRes.destroy();
         res.end();
         return;
       }
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const nodeStream = Readable.fromWeb(upstream.body as any);
-      nodeStream.on('error', () => {
+      upRes.on('error', () => {
         if (!res.writableEnded) res.end();
       });
-      nodeStream.pipe(res);
+      upRes.pipe(res);
     } catch {
       if (!res.headersSent) {
         res.writeHead(502);
@@ -268,7 +323,14 @@ class WebDavProxyService {
     subtitleUrl: string,
     name: string,
     ext: string
-  ): Promise<{ ok: boolean; name: string; ext: string; content?: string; encoding?: string; message?: string }> {
+  ): Promise<{
+    ok: boolean;
+    name: string;
+    ext: string;
+    content?: string;
+    encoding?: string;
+    message?: string;
+  }> {
     try {
       const cacheDir = path.join(app.getPath('userData'), 'subtitle-cache');
       fs.mkdirSync(cacheDir, { recursive: true });
@@ -284,19 +346,21 @@ class WebDavProxyService {
       }
 
       const source = storeService.getSources().find((s) => s.id === sourceId);
-      const { targetUrl, stripAuth } = await this.resolveTargetUrl(subtitleUrl, source, false);
-      const auth = makeBasicAuth(source);
-      const headers: Record<string, string> = { 'User-Agent': DEFAULT_UA };
-      if (!stripAuth && auth) headers.Authorization = auth;
-
-      const res = await fetch(targetUrl, { headers, redirect: 'follow' });
-      if (!res.ok) {
-        return { ok: false, name, ext, message: `下载外挂字幕失败 (HTTP ${res.status})` };
+      const { res } = await this.openUpstreamStream(subtitleUrl, source, 'GET', undefined, false);
+      const status = res.statusCode || 0;
+      if (status < 200 || status >= 300) {
+        res.destroy();
+        return { ok: false, name, ext, message: `下载外挂字幕失败 (HTTP ${status})` };
       }
 
-      const buffer = Buffer.from(await res.arrayBuffer());
+      const buffer: Buffer = await new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks)));
+        res.on('error', reject);
+      });
+
       const { text, encoding } = decodeSubtitleBuffer(buffer);
-      // 统一以标准 UTF-8 缓存到本地，下次秒开且彻底无乱码
       fs.writeFileSync(cachedPath, text, 'utf-8');
 
       return { ok: true, name, ext, content: text, encoding };

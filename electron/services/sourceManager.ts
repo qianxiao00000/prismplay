@@ -4,6 +4,7 @@ import {
   parseCustomDetailPage,
   parseCustomListPage,
 } from './customSourceParser';
+import { listWebDavDirectory } from './webdavScanner';
 
 export interface MediaCatalogItem {
   vodId: string;
@@ -310,56 +311,13 @@ function buildWebDavPlayableUrl(rawUrl: string, username?: string, password?: st
   }
 }
 
-async function fetchWebDavItems(source: SourceConfig, timeoutMs = 8000): Promise<MediaCatalogItem[]> {
-  const headers: Record<string, string> = {
-    Depth: '1',
-    ...(source.headers || {}),
-  };
-  const auth = makeBasicAuthHeader(source.username, source.password);
-  if (auth) headers.Authorization = auth;
-
-  const res = await fetchWithTimeout(
-    source.url,
-    {
-      method: 'PROPFIND',
-      headers,
-    },
-    timeoutMs
-  );
-
-  if (!res.ok) {
-    throw new Error(`WebDAV 请求失败 (${res.status})`);
-  }
-
-  const xml = await res.text();
-  const baseUrl = new URL(source.url);
-  const hrefMatches = Array.from(xml.matchAll(/<[^:>]*:?href[^>]*>([^<]+)<\/[^:>]*:?href>/gi));
+async function fetchWebDavItems(source: SourceConfig, timeoutMs = 15000): Promise<MediaCatalogItem[]> {
+  const entries = await listWebDavDirectory(source, undefined, timeoutMs);
   const items: MediaCatalogItem[] = [];
-  const seen = new Set<string>();
 
-  for (const match of hrefMatches) {
-    const rawHref = match[1].trim();
-    if (!rawHref) continue;
-
-    let resolved: URL;
-    try {
-      resolved = new URL(rawHref, baseUrl);
-    } catch {
-      continue;
-    }
-
-    const decodedPath = decodeURIComponent(resolved.pathname);
-    if (decodedPath.endsWith('/')) continue;
-
-    const ext = decodedPath.slice(decodedPath.lastIndexOf('.')).toLowerCase();
-    if (!VIDEO_EXTENSIONS.includes(ext)) continue;
-
-    const fullUrl = buildWebDavPlayableUrl(resolved.toString(), source.username, source.password);
-    if (seen.has(fullUrl)) continue;
-    seen.add(fullUrl);
-
-    const fileName = decodedPath.split('/').pop() || '未命名视频';
-    const cleanTitle = fileName.replace(/\.[^.]+$/, '');
+  for (const entry of entries) {
+    if (!entry.isVideo) continue;
+    const cleanTitle = entry.name.replace(/\.[^.]+$/, '');
     const id = `dav_${items.length}`;
 
     items.push({
@@ -369,7 +327,7 @@ async function fetchWebDavItems(source: SourceConfig, timeoutMs = 8000): Promise
       title: cleanTitle,
       type: 'WebDAV',
       quality: detectQuality(cleanTitle),
-      remark: ext.replace('.', '').toUpperCase(),
+      remark: entry.ext.toUpperCase(),
       routes: [
         {
           id: `${source.id}__${id}__0`,
@@ -381,7 +339,7 @@ async function fetchWebDavItems(source: SourceConfig, timeoutMs = 8000): Promise
             {
               id: `${source.id}_${id}_0_0`,
               title: cleanTitle,
-              url: fullUrl,
+              url: entry.rawUrl,
               episodeNumber: extractEpisodeNumber(cleanTitle) ?? 1,
               index: 0,
             },
@@ -481,7 +439,21 @@ class SourceManager {
   async testSource(source: SourceConfig): Promise<{ ok: boolean; latencyMs: number; count: number; message: string }> {
     const start = performance.now();
     try {
-      const items = await this.fetchLatest(source, 1, 5000);
+      if (source.type === 'webdav') {
+        const firstRoot = source.scanRoots?.[0];
+        const entries = await listWebDavDirectory(source, firstRoot, 15000);
+        const dirs = entries.filter((e) => e.isDir).length;
+        const videos = entries.filter((e) => e.isVideo).length;
+        const latencyMs = Math.round(performance.now() - start);
+        return {
+          ok: true,
+          latencyMs,
+          count: entries.length,
+          message: `WebDAV 连接成功：发现 ${dirs} 个文件夹、${videos} 个视频`,
+        };
+      }
+
+      const items = await this.fetchLatest(source, 1, 6000);
       const latencyMs = Math.round(performance.now() - start);
       return {
         ok: true,
@@ -490,11 +462,13 @@ class SourceManager {
         message: `连接成功，读取到 ${items.length} 条资源`,
       };
     } catch (err) {
+      const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
+      const detail = cause?.code || cause?.message || (err instanceof Error ? err.message : '片源连接失败');
       return {
         ok: false,
         latencyMs: Math.round(performance.now() - start),
         count: 0,
-        message: err instanceof Error ? err.message : '片源连接失败',
+        message: detail,
       };
     }
   }
