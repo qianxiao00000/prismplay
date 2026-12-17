@@ -16,6 +16,7 @@ import { registerIpcHandlers } from './ipc/registerHandlers';
 import { updaterService } from './services/updaterService';
 import { dlnaService } from './services/dlnaService';
 import { webdavProxyService } from './services/webdavProxyService';
+import { alistManager } from './services/alistManager';
 
 // 根据设置决定是否关闭硬件解码（需在 app.whenReady 前调用）
 const initialSettings = storeService.getSettings();
@@ -283,6 +284,12 @@ if (!gotLock) {
     createWindow();
     createTray();
     registerBossKey(storeService.getSettings().bossKey);
+
+    // 若用户配置了本机 alist.exe 且开启自动托管，则在后台静默拉起（无黑框）
+    const bootSettings = storeService.getSettings();
+    if (bootSettings.alistAutoStart && bootSettings.alistExePath) {
+      void alistManager.start(bootSettings.alistExePath);
+    }
   });
 
   app.on('before-quit', () => {
@@ -290,6 +297,7 @@ if (!gotLock) {
     setPowerSaveBlocker(false);
     dlnaService.destroy();
     webdavProxyService.close();
+    void alistManager.stop();
   });
 
   app.on('will-quit', () => {

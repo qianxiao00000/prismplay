@@ -1,6 +1,7 @@
 import {
   AggregatedMediaItem,
   AggregatedSearchResult,
+  AlistRuntimeStatus,
   AppSettings,
   CachedMediaItem,
   CustomDetailParseResult,
@@ -165,6 +166,12 @@ export interface PrismApi {
     remove: (id: string) => Promise<boolean>;
     clear: () => Promise<boolean>;
     onProgress: (cb: (item: CachedMediaItem) => void) => () => void;
+  };
+  alist: {
+    getStatus: () => Promise<AlistRuntimeStatus>;
+    start: (exePath?: string) => Promise<AlistRuntimeStatus>;
+    stop: () => Promise<AlistRuntimeStatus>;
+    pickExe: () => Promise<string | null>;
   };
   updater: {
     check: () => Promise<UpdateStatePayload>;

@@ -70,6 +70,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   tmdbApiKey: '',
   tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
+  alistExePath: '',
+  alistAutoStart: true,
   bossKey: 'Alt+B',
   minimizeToTray: true,
   customDataDir: '',

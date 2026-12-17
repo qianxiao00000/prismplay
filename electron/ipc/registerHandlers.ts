@@ -22,6 +22,7 @@ import {
 import { libraryStoreService } from '../services/libraryStoreService';
 import { listWebDavDirectory, webdavScanner } from '../services/webdavScanner';
 import { webdavProxyService } from '../services/webdavProxyService';
+import { alistManager } from '../services/alistManager';
 import { dlnaService } from '../services/dlnaService';
 import { cacheService } from '../services/cacheService';
 import {
@@ -369,6 +370,17 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   ipcMain.handle('cache:cancel', (_e, id: string) => cacheService.cancel(id));
   ipcMain.handle('cache:remove', (_e, id: string) => cacheService.remove(id));
   ipcMain.handle('cache:clear', () => cacheService.clearAll());
+
+  // ---- 本机 Alist 静默托管 ----
+  ipcMain.handle('alist:getStatus', () =>
+    alistManager.getStatus(storeService.getSettings().alistExePath)
+  );
+  ipcMain.handle('alist:start', (_e, exePath?: string) => {
+    const target = exePath || storeService.getSettings().alistExePath;
+    return alistManager.start(target);
+  });
+  ipcMain.handle('alist:stop', () => alistManager.stop());
+  ipcMain.handle('alist:pickExe', () => alistManager.pickExe(controls.getWindow()));
 
   // ---- App 内自动更新 ----
   ipcMain.handle('updater:check', () => updaterService.checkForUpdates(false));

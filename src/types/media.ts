@@ -178,6 +178,8 @@ export interface AppSettings {
   tmdbApiKey: string;
   tmdbApiBaseUrl: string;
   tmdbImageBaseUrl: string;
+  alistExePath: string;
+  alistAutoStart: boolean;
   bossKey: string;
   minimizeToTray: boolean;
   customDataDir: string;
@@ -288,6 +290,14 @@ export interface WebDavEntry {
   lastModified?: string;
   etag?: string;
   subtitles?: ExternalSubtitleTrack[];
+}
+
+export interface AlistRuntimeStatus {
+  state: 'stopped' | 'starting' | 'running' | 'external' | 'error';
+  exePath: string;
+  port: number;
+  pid?: number;
+  message: string;
 }
 
 export interface TmdbMetadata {

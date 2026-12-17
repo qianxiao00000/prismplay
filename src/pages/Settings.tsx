@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import {
+  AlistRuntimeStatus,
   CachedMediaItem,
   CustomParseRules,
   SourceConfig,
@@ -93,6 +94,21 @@ export const Settings: React.FC = () => {
   const [tmdbImgBase, setTmdbImgBase] = useState(settings.tmdbImageBaseUrl);
   const [bossKey, setBossKey] = useState(settings.bossKey);
   const [maxCacheGB, setMaxCacheGB] = useState(settings.maxCacheSizeGB);
+
+  // 本机 Alist 无黑框托管状态
+  const [alistStatus, setAlistStatus] = useState<AlistRuntimeStatus | null>(null);
+  const [alistBusy, setAlistBusy] = useState(false);
+
+  const refreshAlistStatus = async () => {
+    const st = await window.prismApi?.alist.getStatus();
+    if (st) setAlistStatus(st);
+  };
+
+  useEffect(() => {
+    if (tab === 'sources') {
+      void refreshAlistStatus();
+    }
+  }, [tab, settings.alistExePath]);
 
   // 离线缓存列表
   const [cacheInfo, setCacheInfo] = useState<{
@@ -316,6 +332,144 @@ export const Settings: React.FC = () => {
         {/* Tab 1: 多片源配置池（标准协议 + 通用自定义配置源，零硬编码） */}
         {tab === 'sources' && (
           <div className="space-y-5">
+            {/* 本机 Alist 无黑框自动托管卡片 */}
+            <div className="p-4 sm:p-5 rounded-2xl glass-panel space-y-3 border border-sky-400/20">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      alistStatus?.state === 'running'
+                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
+                        : alistStatus?.state === 'external'
+                        ? 'bg-sky-400'
+                        : alistStatus?.state === 'starting'
+                        ? 'bg-amber-400 animate-pulse'
+                        : alistStatus?.state === 'error'
+                        ? 'bg-rose-500'
+                        : 'bg-zinc-600'
+                    }`}
+                  />
+                  <div>
+                    <div className="text-sm font-semibold text-zinc-100">
+                      本机 Alist 自动静默托管（告别黑框命令行）
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5">
+                      {alistStatus?.message ||
+                        '选择一次 alist.exe 后，以后打开 PrismPlay 自动无窗口后台启动，退出时自动关闭'}
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <span>随软件自动启动</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void updateSettings({ alistAutoStart: !settings.alistAutoStart })
+                    }
+                    className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
+                      settings.alistAutoStart ? 'bg-sky-500' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                        settings.alistAutoStart ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={settings.alistExePath || ''}
+                  placeholder="尚未选择本机 alist.exe（例如 D:\文件\antigravity\alist.exe）"
+                  className="flex-1 min-w-[220px] px-3 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] text-xs text-zinc-200"
+                />
+                <button
+                  type="button"
+                  disabled={alistBusy}
+                  onClick={async () => {
+                    const picked = await window.prismApi?.alist.pickExe();
+                    if (!picked) return;
+                    setAlistBusy(true);
+                    try {
+                      await updateSettings({ alistExePath: picked, alistAutoStart: true });
+                      const st = await window.prismApi?.alist.start(picked);
+                      if (st) {
+                        setAlistStatus(st);
+                        showToast(
+                          st.message,
+                          st.state === 'error' ? 'warning' : 'success'
+                        );
+                      }
+                    } finally {
+                      setAlistBusy(false);
+                    }
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  选择 alist.exe 并启动
+                </button>
+
+                {alistStatus?.state === 'running' ? (
+                  <button
+                    type="button"
+                    disabled={alistBusy}
+                    onClick={async () => {
+                      setAlistBusy(true);
+                      try {
+                        const st = await window.prismApi?.alist.stop();
+                        if (st) setAlistStatus(st);
+                        showToast('已停止后台 Alist 服务', 'info');
+                      } finally {
+                        setAlistBusy(false);
+                      }
+                    }}
+                    className="h-9 px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs shrink-0"
+                  >
+                    停止
+                  </button>
+                ) : settings.alistExePath ? (
+                  <button
+                    type="button"
+                    disabled={alistBusy}
+                    onClick={async () => {
+                      setAlistBusy(true);
+                      try {
+                        const st = await window.prismApi?.alist.start(settings.alistExePath);
+                        if (st) {
+                          setAlistStatus(st);
+                          showToast(st.message, st.state === 'error' ? 'warning' : 'success');
+                        }
+                      } finally {
+                        setAlistBusy(false);
+                      }
+                    }}
+                    className="h-9 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-xs shrink-0"
+                  >
+                    立即启动
+                  </button>
+                ) : null}
+
+                {(alistStatus?.state === 'running' || alistStatus?.state === 'external') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate('/web?url=http%3A%2F%2F127.0.0.1%3A5244&title=Alist%20%E5%90%8E%E5%8F%B0')
+                    }
+                    className="h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-xs flex items-center gap-1 shrink-0"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    管理后台
+                  </button>
+                )}
+              </div>
+            </div>
+
             <form
               onSubmit={(e) => void handleSaveSource(e)}
               className="p-4 sm:p-5 rounded-2xl glass-panel space-y-4"

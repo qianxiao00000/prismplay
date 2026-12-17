@@ -160,6 +160,14 @@ const prismApi = {
     },
   },
 
+  // 本机 Alist 无黑框静默托管
+  alist: {
+    getStatus: () => ipcRenderer.invoke('alist:getStatus'),
+    start: (exePath?: string) => ipcRenderer.invoke('alist:start', exePath),
+    stop: () => ipcRenderer.invoke('alist:stop'),
+    pickExe: () => ipcRenderer.invoke('alist:pickExe') as Promise<string | null>,
+  },
+
   // 自动更新
   updater: {
     check: () => ipcRenderer.invoke('updater:check'),
