@@ -23,6 +23,7 @@ import {
   AlistRuntimeStatus,
   CachedMediaItem,
   CustomParseRules,
+  DetectedProxyItem,
   SourceConfig,
   SourceHealthCheckItem,
   SourceRole,
@@ -92,6 +93,9 @@ export const Settings: React.FC = () => {
   const [tmdbKey, setTmdbKey] = useState(settings.tmdbApiKey);
   const [tmdbApiBase, setTmdbApiBase] = useState(settings.tmdbApiBaseUrl);
   const [tmdbImgBase, setTmdbImgBase] = useState(settings.tmdbImageBaseUrl);
+  const [proxyUrl, setProxyUrl] = useState(settings.proxyUrl || '');
+  const [detectedProxies, setDetectedProxies] = useState<DetectedProxyItem[]>([]);
+  const [detectingProxy, setDetectingProxy] = useState(false);
   const [bossKey, setBossKey] = useState(settings.bossKey);
   const [maxCacheGB, setMaxCacheGB] = useState(settings.maxCacheSizeGB);
 
@@ -133,6 +137,7 @@ export const Settings: React.FC = () => {
     setTmdbKey(settings.tmdbApiKey);
     setTmdbApiBase(settings.tmdbApiBaseUrl || 'https://api.themoviedb.org/3');
     setTmdbImgBase(settings.tmdbImageBaseUrl || 'https://image.tmdb.org/t/p');
+    setProxyUrl(settings.proxyUrl || '');
     setBossKey(settings.bossKey);
     setMaxCacheGB(settings.maxCacheSizeGB);
   }, [settings]);
@@ -867,6 +872,80 @@ export const Settings: React.FC = () => {
               </div>
             </div>
 
+            <div className="pb-4 border-b border-white/[0.07] space-y-2.5">
+              <div>
+                <div className="text-sm font-medium text-zinc-100">
+                  网络代理地址（解决国内 TMDB 连接超时与 GitHub 更新超时）
+                </div>
+                <p className="text-zinc-400 mt-0.5">
+                  仅用于 TMDB 刮削、海报加载与软件更新，自动绕过本机 127.0.0.1（不影响 Alist 与本地播放）
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 max-w-2xl">
+                <input
+                  type="text"
+                  value={proxyUrl}
+                  onChange={(e) => setProxyUrl(e.target.value)}
+                  placeholder="留空则跟随系统代理；例如：http://127.0.0.1:7897 或 http://127.0.0.1:7890"
+                  className="flex-1 min-w-[220px] px-3 h-9 rounded-lg bg-white/[0.05] border border-white/[0.08] text-zinc-100"
+                />
+                <button
+                  disabled={detectingProxy}
+                  onClick={async () => {
+                    setDetectingProxy(true);
+                    try {
+                      const list = (await window.prismApi?.proxy.detect()) || [];
+                      setDetectedProxies(list);
+                      if (list.length > 0) {
+                        setProxyUrl(list[0].url);
+                        await updateSettings({ proxyUrl: list[0].url });
+                        showToast(`已自动检测到并启用：${list[0].name}`, 'success');
+                      } else {
+                        showToast('未检测到常见本机代理端口（7897/7890/10809等），请确认代理软件已开启', 'warning');
+                      }
+                    } finally {
+                      setDetectingProxy(false);
+                    }
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-medium disabled:opacity-50"
+                >
+                  {detectingProxy ? '探测中…' : '自动探测本机代理'}
+                </button>
+                <button
+                  onClick={async () => {
+                    await updateSettings({ proxyUrl: proxyUrl.trim() });
+                    showToast(
+                      proxyUrl.trim()
+                        ? `已应用代理：${proxyUrl.trim()}（即时生效）`
+                        : '已恢复跟随系统默认代理',
+                      'success'
+                    );
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 font-medium"
+                >
+                  保存代理
+                </button>
+              </div>
+              {detectedProxies.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                  <span>检测到的本机代理：</span>
+                  {detectedProxies.map((p) => (
+                    <button
+                      key={p.url}
+                      onClick={async () => {
+                        setProxyUrl(p.url);
+                        await updateSettings({ proxyUrl: p.url });
+                        showToast(`已切换至 ${p.name}`, 'success');
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-sky-500/25 text-zinc-200"
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="space-y-3">
               <div className="text-sm font-medium text-zinc-100">
                 TMDB 刮削引擎（自动拉取高清海报、背景剧照、中文简介、评分、演员与分集简介）
@@ -1245,7 +1324,7 @@ export const Settings: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {updateState.status === 'downloaded' ? (
                   <button
                     onClick={() => void window.prismApi?.updater.quitAndInstall()}
@@ -1275,6 +1354,15 @@ export const Settings: React.FC = () => {
                     检查更新
                   </button>
                 )}
+                <button
+                  onClick={() =>
+                    void window.prismApi?.updater.openReleases(updateState.downloadUrl)
+                  }
+                  className="h-9 px-3.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-xs font-medium flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  前往 Releases 手动下载
+                </button>
               </div>
             </div>
 

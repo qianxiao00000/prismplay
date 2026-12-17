@@ -70,6 +70,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   tmdbApiKey: '',
   tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
+  proxyUrl: '',
   alistExePath: '',
   alistAutoStart: true,
   externalPlayerPath: '',

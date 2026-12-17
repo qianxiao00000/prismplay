@@ -108,6 +108,7 @@ export interface AppSettings {
   tmdbApiKey: string;
   tmdbApiBaseUrl: string;
   tmdbImageBaseUrl: string;
+  proxyUrl: string;
   alistExePath: string;
   alistAutoStart: boolean;
   externalPlayerPath: string;
@@ -139,6 +140,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tmdbApiKey: '',
   tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
+  proxyUrl: '',
   alistExePath: '',
   alistAutoStart: true,
   externalPlayerPath: '',

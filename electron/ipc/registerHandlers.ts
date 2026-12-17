@@ -29,6 +29,8 @@ import { libraryStoreService } from '../services/libraryStoreService';
 import { listWebDavDirectory, webdavScanner } from '../services/webdavScanner';
 import { webdavProxyService } from '../services/webdavProxyService';
 import { alistManager } from '../services/alistManager';
+import { ffmpegService } from '../services/ffmpegService';
+import { applyElectronProxy, detectLocalProxies } from '../services/proxyService';
 import { dlnaService } from '../services/dlnaService';
 import { cacheService } from '../services/cacheService';
 import {
@@ -110,10 +112,13 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   // ---- 存储（electron-store）----
   ipcMain.handle('store:getAll', () => storeService.getAll());
   ipcMain.handle('store:getSettings', () => storeService.getSettings());
-  ipcMain.handle('store:updateSettings', (_e, patch: Partial<AppSettings>) => {
+  ipcMain.handle('store:updateSettings', async (_e, patch: Partial<AppSettings>) => {
     const updated = storeService.updateSettings(patch);
     if (typeof patch.bossKey === 'string') {
       controls.registerBossKey(updated.bossKey);
+    }
+    if (typeof patch.proxyUrl === 'string') {
+      await applyElectronProxy(updated.proxyUrl);
     }
     return updated;
   });
@@ -313,6 +318,15 @@ export function registerIpcHandlers(controls: MainWindowControls) {
       return { ok: Boolean(updated), item: updated };
     }
   );
+  ipcMain.handle('library:rescrapeUnmatched', async () => {
+    return webdavScanner.rescrapeUnmatched(controls.getWindow());
+  });
+  ipcMain.handle('library:renameItem', (_e, itemId: string, newTitle: string) => {
+    return libraryStoreService.renameItem(itemId, newTitle);
+  });
+  ipcMain.handle('library:removeItem', (_e, itemId: string) => {
+    return libraryStoreService.removeItem(itemId);
+  });
   ipcMain.handle('library:removeSource', (_e, sourceId: string) => {
     libraryStoreService.removeSourceItems(sourceId);
     return true;
@@ -403,8 +417,39 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     }
   );
 
+  // ---- 本机代理自动探测 ----
+  ipcMain.handle('proxy:detect', () => detectLocalProxies());
+
+  // ---- 内置 FFmpeg 媒体探测、无损视频直通+AAC有声转码、MKV内封字幕抽取 ----
+  ipcMain.handle('ffmpeg:probe', async (_e, sourceId: string, rawUrl: string) => {
+    const inputUrl = /^https?:\/\//i.test(rawUrl)
+      ? await webdavProxyService.getDirectStreamUrlForToken(sourceId, rawUrl)
+      : rawUrl.replace(/^file:\/\/\/?/i, '');
+    return ffmpegService.probeMedia(inputUrl);
+  });
+
+  ipcMain.handle(
+    'ffmpeg:getTranscodeUrl',
+    async (_e, sourceId: string, rawUrl: string, startSec = 0, audioIndex = 0) => {
+      return webdavProxyService.createTranscodeProxyUrl(sourceId, rawUrl, startSec, audioIndex);
+    }
+  );
+
+  ipcMain.handle(
+    'ffmpeg:extractSubtitle',
+    async (_e, sourceId: string, rawUrl: string, subIndex: number) => {
+      const inputUrl = /^https?:\/\//i.test(rawUrl)
+        ? await webdavProxyService.getDirectStreamUrlForToken(sourceId, rawUrl)
+        : rawUrl.replace(/^file:\/\/\/?/i, '');
+      return ffmpegService.extractEmbeddedSubtitle(inputUrl, subIndex, `${sourceId}::${rawUrl}`);
+    }
+  );
+
   // ---- App 内自动更新 ----
   ipcMain.handle('updater:check', () => updaterService.checkForUpdates(false));
   ipcMain.handle('updater:getState', () => updaterService.getState());
+  ipcMain.handle('updater:openReleases', (_e, url?: string) =>
+    updaterService.openReleasesPage(url)
+  );
   ipcMain.handle('updater:quitAndInstall', () => updaterService.quitAndInstall());
 }

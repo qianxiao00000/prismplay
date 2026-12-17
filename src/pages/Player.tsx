@@ -23,8 +23,11 @@ import { useApp } from '@/context/AppContext';
 import {
   ExternalSubtitleTrack,
   MediaPreference,
+  ProbedAudioTrack,
+  ProbedSubtitleTrack,
   RouteSpeedResult,
 } from '@/types/media';
+import { formatDuration } from '@/utils/format';
 import { alignEpisodeIndex } from '@/utils/episodeAlign';
 import {
   getActiveSubtitleText,
@@ -102,7 +105,29 @@ export const Player: React.FC = () => {
   const [activeAudioTrackId, setActiveAudioTrackId] = useState<string | null>(null);
   const [resolvedPlayUrl, setResolvedPlayUrl] = useState<string>('');
   const [activeSubLocalPath, setActiveSubLocalPath] = useState<string | undefined>(undefined);
-  const [dismissMkvHint, setDismissMkvHint] = useState(false);
+
+  // 内置 FFmpeg 实时有声转码（视频无损直通 + 音频实时转 AAC）与 MKV 多音轨/内封字幕状态
+  const [useTranscode, setUseTranscode] = useState(false);
+  const [transcodeStartSec, setTranscodeStartSec] = useState(0);
+  const [probedDuration, setProbedDuration] = useState(0);
+  const [ffmpegAudioTracks, setFfmpegAudioTracks] = useState<ProbedAudioTrack[]>([]);
+  const [activeFfmpegAudioIdx, setActiveFfmpegAudioIdx] = useState(0);
+  const [ffmpegSubtitles, setFfmpegSubtitles] = useState<ProbedSubtitleTrack[]>([]);
+  const [activeFfmpegSubIdx, setActiveFfmpegSubIdx] = useState<number | null>(null);
+  const [extractingSubIdx, setExtractingSubIdx] = useState<number | null>(null);
+  const transcodeStartRef = useRef(0);
+  const useTranscodeRef = useRef(false);
+  const probedDurationRef = useRef(0);
+
+  useEffect(() => {
+    transcodeStartRef.current = transcodeStartSec;
+  }, [transcodeStartSec]);
+  useEffect(() => {
+    useTranscodeRef.current = useTranscode;
+  }, [useTranscode]);
+  useEffect(() => {
+    probedDurationRef.current = probedDuration;
+  }, [probedDuration]);
 
   // 音频增强
   const [volumePercent, setVolumePercent] = useState(100);
@@ -448,34 +473,174 @@ export const Player: React.FC = () => {
     showToast(`已加入后台离线缓存：${activePlayback.title} ${currentEpisode.title}`, 'success');
   }, [activePlayback, currentEpisode, showToast]);
 
-  // 解析 WebDAV 302 鉴权隔离代理 URL（首跳 Basic Auth 换直链，重定向 CDN 自动剥离 Auth）
+  // 抽取并挂载 MKV 内封文本字幕（通过内置 FFmpeg 实时转为 UTF-8 SRT 并缓存）
+  const handleSelectFfmpegSubtitle = useCallback(
+    async (track: ProbedSubtitleTrack, silent = false) => {
+      if (!window.prismApi || !currentEpisode?.url) return;
+      const sourceId = currentEpisode.sourceId || currentRoute?.sourceId || '';
+      setExtractingSubIdx(track.subIndex);
+      try {
+        const res = await window.prismApi.ffmpeg.extractSubtitle(
+          sourceId,
+          currentEpisode.url,
+          track.subIndex
+        );
+        if (res.ok && res.content) {
+          const cues = parseSubtitleText(res.content, 'srt');
+          setSubtitleName(`内封 · ${track.title}`);
+          setSubtitleEncoding('UTF-8 (内封抽取)');
+          setActiveWebDavSubUrl(null);
+          setActiveEmbeddedSubId(null);
+          setActiveFfmpegSubIdx(track.subIndex);
+          setActiveSubLocalPath(res.cachedPath);
+          setSubtitleCues(cues);
+          if (!silent) {
+            showToast(`已加载内封字幕：${track.title}（${cues.length} 条）`, 'success');
+          }
+        } else if (!silent) {
+          showToast(res.message || '抽取内封字幕失败', 'warning');
+        }
+      } finally {
+        setExtractingSubIdx(null);
+      }
+    },
+    [currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId, showToast]
+  );
+
+  // 转码模式下精准跳转秒数或切换国语/原声多音轨（无缝继承当前进度）
+  const seekTranscodeTo = useCallback(
+    async (targetSec: number, audioIdx = activeFfmpegAudioIdx) => {
+      if (!window.prismApi || !currentEpisode?.url) return;
+      const sourceId = currentEpisode.sourceId || currentRoute?.sourceId || '';
+      const safeSec = Math.max(
+        0,
+        probedDurationRef.current > 0
+          ? Math.min(probedDurationRef.current - 2, targetSec)
+          : targetSec
+      );
+      setTranscodeStartSec(safeSec);
+      setActiveFfmpegAudioIdx(audioIdx);
+      setUseTranscode(true);
+      const url = await window.prismApi.ffmpeg.getTranscodeUrl(
+        sourceId,
+        currentEpisode.url,
+        safeSec,
+        audioIdx
+      );
+      setResolvedPlayUrl(url);
+    },
+    [activeFfmpegAudioIdx, currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId]
+  );
+
+  const handleSelectFfmpegAudio = useCallback(
+    async (audioIdx: number) => {
+      const nowSec = useTranscodeRef.current
+        ? transcodeStartRef.current + (artRef.current?.video?.currentTime || 0)
+        : artRef.current?.video?.currentTime || currentTime || 0;
+      await seekTranscodeTo(nowSec, audioIdx);
+      const label = ffmpegAudioTracks.find((t) => t.audioIndex === audioIdx)?.title || `音轨 ${audioIdx + 1}`;
+      flashHud(`已切换音轨：${label}`);
+      showToast(`已切换至 ${label}（内置 AAC 有声转码）`, 'success');
+    },
+    [seekTranscodeTo, currentTime, ffmpegAudioTracks, flashHud, showToast]
+  );
+
+  // 智能解析播放地址：WebDAV / MKV 自动探测音轨与内封字幕，非浏览器音频自动走内置 FFmpeg 无损直通+AAC有声转码
   useEffect(() => {
     const rawUrl = currentEpisode?.url || '';
     if (!rawUrl) {
       setResolvedPlayUrl('');
       return;
     }
+
     const sourceId = currentEpisode?.sourceId || currentRoute?.sourceId || '';
     const matchedSource = sources.find((s) => s.id === sourceId);
     const isWebDav = Boolean(currentEpisode?.isWebDav || matchedSource?.type === 'webdav');
+    const isM3u8 = /\.m3u8(\?|$)/i.test(rawUrl) || rawUrl.includes('m3u8');
+    const isMkvOrLegacy = /\.(mkv|avi|ts|flv|mov)(\?|$)/i.test(rawUrl);
 
-    if (isWebDav && window.prismApi && /^https?:\/\//i.test(rawUrl)) {
-      let cancelled = false;
-      setResolvedPlayUrl('');
-      void window.prismApi.webdav
-        .getPlayUrl(sourceId, rawUrl)
-        .then((proxyUrl) => {
-          if (!cancelled) setResolvedPlayUrl(proxyUrl);
-        })
-        .catch(() => {
-          if (!cancelled) setResolvedPlayUrl(rawUrl);
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
+    setFfmpegAudioTracks([]);
+    setFfmpegSubtitles([]);
+    setActiveFfmpegAudioIdx(0);
+    setActiveFfmpegSubIdx(null);
+    setProbedDuration(0);
 
-    setResolvedPlayUrl(rawUrl);
+    let cancelled = false;
+
+    const initStream = async () => {
+      if (isM3u8 || !window.prismApi) {
+        setUseTranscode(false);
+        setTranscodeStartSec(0);
+        setResolvedPlayUrl(rawUrl);
+        return;
+      }
+
+      const startAt = resumeTimeRef.current > 2 ? resumeTimeRef.current : 0;
+
+      if (isMkvOrLegacy) {
+        setUseTranscode(true);
+        setTranscodeStartSec(startAt);
+        const transcodeUrl = await window.prismApi.ffmpeg.getTranscodeUrl(
+          sourceId,
+          rawUrl,
+          startAt,
+          0
+        );
+        if (!cancelled) setResolvedPlayUrl(transcodeUrl);
+      } else if (isWebDav && /^https?:\/\//i.test(rawUrl)) {
+        setUseTranscode(false);
+        setTranscodeStartSec(0);
+        const proxyUrl = await window.prismApi.webdav.getPlayUrl(sourceId, rawUrl);
+        if (!cancelled) setResolvedPlayUrl(proxyUrl);
+      } else {
+        setUseTranscode(false);
+        setTranscodeStartSec(0);
+        setResolvedPlayUrl(rawUrl);
+      }
+
+      try {
+        const probe = await window.prismApi.ffmpeg.probe(sourceId, rawUrl);
+        if (cancelled || !probe.available) return;
+
+        if (probe.durationSec > 0) setProbedDuration(probe.durationSec);
+        setFfmpegAudioTracks(probe.audioTracks || []);
+        setFfmpegSubtitles(probe.subtitleTracks || []);
+
+        if (!isMkvOrLegacy && probe.needsAudioTranscode) {
+          const curT = artRef.current?.video?.currentTime || startAt;
+          setUseTranscode(true);
+          setTranscodeStartSec(curT);
+          const transUrl = await window.prismApi.ffmpeg.getTranscodeUrl(
+            sourceId,
+            rawUrl,
+            curT,
+            0
+          );
+          if (!cancelled) {
+            setResolvedPlayUrl(transUrl);
+            showToast('检测到杜比/DTS 音轨，已自动开启内置 AAC 有声转码', 'info');
+          }
+        }
+
+        const hasExternalSubs = Boolean(currentEpisode?.subtitles?.length);
+        const textSubs = (probe.subtitleTracks || []).filter((s) => s.textBased);
+        if (!hasExternalSubs && textSubs.length > 0) {
+          const preferred =
+            textSubs.find((s) => /(chi|zho|zh|chs|cht|简|繁|中)/i.test(`${s.language} ${s.title}`)) ||
+            textSubs[0];
+          if (preferred && !cancelled) {
+            void handleSelectFfmpegSubtitle(preferred, true);
+          }
+        }
+      } catch {
+        // 探测失败不影响正常播放
+      }
+    };
+
+    void initStream();
+    return () => {
+      cancelled = true;
+    };
   }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, sources]);
 
   // 挂载 WebDAV 外挂字幕（先缓存到本地并自动检测编码，GBK/GB18030 自动转 UTF-8）
@@ -518,21 +683,22 @@ export const Player: React.FC = () => {
 
   // 一键唤起外部专业播放器（PotPlayer / MPV / VLC）播放当前本地 302 代理流 + 字幕
   const handleLaunchExternalPlayer = useCallback(async () => {
-    const urlToPlay = resolvedPlayUrl || currentEpisode?.url;
-    if (!urlToPlay || !window.prismApi) return;
+    if (!currentEpisode?.url || !window.prismApi) return;
     artRef.current?.video?.pause();
+    const sourceId = currentEpisode.sourceId || currentRoute?.sourceId || '';
+    const matchedSource = sources.find((s) => s.id === sourceId);
+    const isWebDav = Boolean(currentEpisode.isWebDav || matchedSource?.type === 'webdav');
+    const urlToPlay =
+      isWebDav && /^https?:\/\//i.test(currentEpisode.url)
+        ? await window.prismApi.webdav.getPlayUrl(sourceId, currentEpisode.url)
+        : currentEpisode.url;
     const res = await window.prismApi.externalPlayer.launch({
       streamUrl: urlToPlay,
       title: `${activePlayback?.title || 'PrismPlay'} ${currentEpisode?.title || ''}`,
       subtitlePath: activeSubLocalPath,
     });
     showToast(res.message, res.ok ? 'success' : 'warning');
-  }, [resolvedPlayUrl, currentEpisode?.url, currentEpisode?.title, activePlayback?.title, activeSubLocalPath, showToast]);
-
-  // 切换剧集时重置 MKV 提示条
-  useEffect(() => {
-    setDismissMkvHint(false);
-  }, [currentEpisode?.url]);
+  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentEpisode?.title, currentRoute?.sourceId, sources, activePlayback?.title, activeSubLocalPath, showToast]);
 
   // 切换剧集时自动挂载同目录匹配到的 WebDAV 外挂字幕（优先中文字幕）
   useEffect(() => {
@@ -788,8 +954,12 @@ export const Player: React.FC = () => {
     };
 
     const onTimeUpdate = () => {
-      const ct = video.currentTime || 0;
-      const dur = video.duration || 0;
+      const rawCt = video.currentTime || 0;
+      const ct = useTranscodeRef.current ? transcodeStartRef.current + rawCt : rawCt;
+      const dur =
+        useTranscodeRef.current && probedDurationRef.current > 0
+          ? probedDurationRef.current
+          : video.duration || 0;
       setCurrentTime(ct);
       setDuration(dur);
 
@@ -1041,7 +1211,12 @@ export const Player: React.FC = () => {
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         const delta = e.shiftKey ? 30 : 5;
-        video.currentTime = Math.max(0, video.currentTime - delta);
+        if (useTranscodeRef.current) {
+          const nextSec = Math.max(0, transcodeStartRef.current + video.currentTime - delta);
+          void seekTranscodeTo(nextSec);
+        } else {
+          video.currentTime = Math.max(0, video.currentTime - delta);
+        }
         flashHud(`后退 ${delta} 秒`);
         return;
       }
@@ -1050,7 +1225,12 @@ export const Player: React.FC = () => {
         e.preventDefault();
         if (e.repeat) return;
         if (e.shiftKey) {
-          video.currentTime = Math.min(video.duration || 0, video.currentTime + 30);
+          if (useTranscodeRef.current) {
+            const nextSec = transcodeStartRef.current + video.currentTime + 30;
+            void seekTranscodeTo(nextSec);
+          } else {
+            video.currentTime = Math.min(video.duration || 0, video.currentTime + 30);
+          }
           flashHud('快进 30 秒');
           return;
         }
@@ -1125,7 +1305,11 @@ export const Player: React.FC = () => {
           rightKeyBoostedRef.current = false;
           setIsHoldBoosting(false);
         } else if (!e.shiftKey) {
-          video.currentTime = Math.min(video.duration || 0, video.currentTime + 5);
+          if (useTranscodeRef.current) {
+            void seekTranscodeTo(transcodeStartRef.current + video.currentTime + 5);
+          } else {
+            video.currentTime = Math.min(video.duration || 0, video.currentTime + 5);
+          }
           flashHud('快进 5 秒');
         }
       }
@@ -1299,6 +1483,15 @@ export const Player: React.FC = () => {
                 <Heart className={`w-3.5 h-3.5 ${isFavorited ? 'fill-current' : ''}`} />
               </button>
 
+              {useTranscode && (
+                <span
+                  title="内置 FFmpeg 正在无损直通视频并将杜比/DTS音轨实时转为 AAC"
+                  className="h-8 px-2.5 rounded-lg bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 flex items-center gap-1 text-[11px] font-medium"
+                >
+                  内置有声 · AAC
+                </span>
+              )}
+
               <button
                 onClick={() => void handleLaunchExternalPlayer()}
                 title="用外部播放器打开（PotPlayer / MPV / VLC，支持杜比/DTS 音频与 MKV 内封字幕）"
@@ -1372,30 +1565,28 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* MKV 音频（AC3/DTS）与内封字幕温和提示条 */}
-        {!isMiniMode &&
-          !dismissMkvHint &&
-          !slowRouteTip &&
-          /\.mkv(\?|$)/i.test(currentEpisode?.url || '') && (
-            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-full glass-panel shadow-glass border border-white/15 flex items-center gap-2.5 text-[11px] text-zinc-200 max-w-[92%]">
-              <span className="truncate">
-                MKV 影片若遇无声（AC3/DTS）或需读取内封字幕，建议一键切换外部播放器（PotPlayer / MPV / VLC）
-              </span>
-              <button
-                onClick={() => void handleLaunchExternalPlayer()}
-                className="px-2.5 py-1 rounded-full bg-sky-500 hover:bg-sky-400 text-white font-medium shrink-0"
-              >
-                外部播放器打开
-              </button>
-              <button
-                onClick={() => setDismissMkvHint(true)}
-                className="p-0.5 text-zinc-400 hover:text-white shrink-0"
-                title="关闭提示"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+        {/* 转码模式下的精准全局时间轴拖动条（支持任意位置秒级定位） */}
+        {useTranscode && probedDuration > 0 && !isMiniMode && !uiIdleHidden && (
+          <div className="absolute left-4 right-4 bottom-14 z-30 px-3.5 py-2 rounded-xl bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-3 text-[11px]">
+            <span className="text-sky-300 font-mono tabular-nums shrink-0">
+              {formatDuration(currentTime)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={Math.floor(probedDuration)}
+              value={Math.min(Math.floor(probedDuration), Math.floor(currentTime))}
+              onChange={(e) => setCurrentTime(Number(e.target.value))}
+              onMouseUp={(e) => void seekTranscodeTo(Number((e.target as HTMLInputElement).value))}
+              onTouchEnd={(e) => void seekTranscodeTo(Number((e.target as HTMLInputElement).value))}
+              title="拖动可精准定位至任意秒数（内置 FFmpeg 实时续流）"
+              className="flex-1 accent-sky-400 cursor-pointer h-1.5"
+            />
+            <span className="text-zinc-400 font-mono tabular-nums shrink-0">
+              {formatDuration(probedDuration)}
+            </span>
+          </div>
+        )}
 
         {/* 卡顿超过 4 秒主动推线顶部提示条 */}
         {slowRouteTip && (
@@ -1535,11 +1726,16 @@ export const Player: React.FC = () => {
             embeddedSubtitles={embeddedSubtitles}
             activeEmbeddedSubtitleId={activeEmbeddedSubId}
             onSelectEmbeddedSubtitle={handleSelectEmbeddedSubtitle}
+            ffmpegSubtitles={ffmpegSubtitles}
+            activeFfmpegSubIndex={activeFfmpegSubIdx}
+            extractingSubIndex={extractingSubIdx}
+            onSelectFfmpegSubtitle={(track) => void handleSelectFfmpegSubtitle(track, false)}
             onPickSubtitle={() => void handlePickSubtitle()}
             onClearSubtitle={() => {
               setSubtitleName(null);
               setSubtitleEncoding(null);
               setActiveWebDavSubUrl(null);
+              setActiveFfmpegSubIdx(null);
               setSubtitleCues([]);
               setCurrentSubtitle('');
               handleSelectEmbeddedSubtitle(null);
@@ -1547,6 +1743,9 @@ export const Player: React.FC = () => {
             embeddedAudioTracks={embeddedAudioTracks}
             activeAudioTrackId={activeAudioTrackId}
             onSelectAudioTrack={handleSelectAudioTrack}
+            ffmpegAudioTracks={ffmpegAudioTracks}
+            activeFfmpegAudioIndex={activeFfmpegAudioIdx}
+            onSelectFfmpegAudio={(idx) => void handleSelectFfmpegAudio(idx)}
             volumePercent={volumePercent}
             onVolumeChange={applyVolumePercent}
             nightVoiceMode={nightVoiceMode}

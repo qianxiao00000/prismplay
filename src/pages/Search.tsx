@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search as SearchIcon, SlidersHorizontal } from 'lucide-react';
-import { useApp } from '@/context/AppContext';
+import { Search as SearchIcon, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { libraryItemToMedia, useApp } from '@/context/AppContext';
 import { AggregatedMediaItem } from '@/types/media';
 import { MediaPosterCard } from '@/components/MediaCard';
 import { SkeletonGrid } from '@/components/SkeletonGrid';
@@ -13,10 +13,12 @@ export const Search: React.FC = () => {
 
   const {
     sources,
+    libraryItems,
     selectedSourceIds,
     searchHistory,
     addSearchHistory,
     openDetail,
+    openLibraryDetail,
   } = useApp();
 
   const [inputValue, setInputValue] = useState(initialQuery);
@@ -90,6 +92,24 @@ export const Search: React.FC = () => {
       return true;
     });
   }, [results, selectedType, selectedQuality, initialQuery]);
+
+  // 本地 WebDAV 影院海报墙毫秒级离线模糊秒搜（支持简繁、原名、题材、演员）
+  const matchedLibraryItems = useMemo(() => {
+    const kw = initialQuery.trim();
+    if (!kw) return [];
+    return libraryItems.filter((item) => {
+      const hay = [
+        item.title,
+        item.originalTitle,
+        item.year,
+        ...(item.genres || []),
+        ...(item.cast || []).map((c) => c.name),
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return fuzzyMatchChinese(hay, kw);
+    });
+  }, [libraryItems, initialQuery]);
 
   const enabledCount = sources.filter((s) => s.enabled).length;
 
@@ -197,14 +217,33 @@ export const Search: React.FC = () => {
         </div>
       )}
 
+      {/* 本地 WebDAV 影院海报墙秒搜结果 */}
+      {initialQuery && matchedLibraryItems.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2 text-xs text-zinc-200 font-semibold">
+            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+            <span>个人云盘海报墙匹配（{matchedLibraryItems.length} 部）</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            {matchedLibraryItems.map((item) => (
+              <MediaPosterCard
+                key={item.id}
+                media={libraryItemToMedia(item)}
+                onClick={() => openLibraryDetail(item)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* 结果区域 */}
-      {enabledCount === 0 ? (
+      {enabledCount === 0 && matchedLibraryItems.length === 0 ? (
         <div className="py-16 text-center text-xs text-zinc-500 rounded-2xl glass-surface">
           当前尚未启用任何片源，请先前往「设置 → 片源管理」添加或导入片源配置。
         </div>
       ) : loading ? (
         <SkeletonGrid count={12} />
-      ) : initialQuery && filteredResults.length === 0 ? (
+      ) : initialQuery && filteredResults.length === 0 && matchedLibraryItems.length === 0 ? (
         <div className="py-16 text-center text-xs text-zinc-500 rounded-2xl glass-surface">
           未找到与「{initialQuery}」匹配的影片，请尝试精简关键词或调整筛选条件。
         </div>

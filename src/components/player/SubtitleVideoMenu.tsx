@@ -11,7 +11,12 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { ExternalSubtitleTrack, MediaPreference } from '@/types/media';
+import {
+  ExternalSubtitleTrack,
+  MediaPreference,
+  ProbedAudioTrack,
+  ProbedSubtitleTrack,
+} from '@/types/media';
 import { formatDuration } from '@/utils/format';
 
 export type SleepTimerMode = 'off' | 'episode' | '30m' | '60m';
@@ -35,11 +40,18 @@ interface SubtitleVideoMenuProps {
   embeddedSubtitles: EmbeddedTrackInfo[];
   activeEmbeddedSubtitleId: string | null;
   onSelectEmbeddedSubtitle: (id: string | null) => void;
+  ffmpegSubtitles?: ProbedSubtitleTrack[];
+  activeFfmpegSubIndex?: number | null;
+  extractingSubIndex?: number | null;
+  onSelectFfmpegSubtitle?: (track: ProbedSubtitleTrack) => void;
   onPickSubtitle: () => void;
   onClearSubtitle: () => void;
   embeddedAudioTracks: EmbeddedTrackInfo[];
   activeAudioTrackId: string | null;
   onSelectAudioTrack: (id: string) => void;
+  ffmpegAudioTracks?: ProbedAudioTrack[];
+  activeFfmpegAudioIndex?: number;
+  onSelectFfmpegAudio?: (audioIndex: number) => void;
   volumePercent: number;
   onVolumeChange: (val: number) => void;
   nightVoiceMode: boolean;
@@ -66,11 +78,18 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
   embeddedSubtitles,
   activeEmbeddedSubtitleId,
   onSelectEmbeddedSubtitle,
+  ffmpegSubtitles = [],
+  activeFfmpegSubIndex = null,
+  extractingSubIndex = null,
+  onSelectFfmpegSubtitle,
   onPickSubtitle,
   onClearSubtitle,
   embeddedAudioTracks,
   activeAudioTrackId,
   onSelectAudioTrack,
+  ffmpegAudioTracks = [],
+  activeFfmpegAudioIndex = 0,
+  onSelectFfmpegAudio,
   volumePercent,
   onVolumeChange,
   nightVoiceMode,
@@ -183,6 +202,40 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* 内置 FFmpeg 探测到的 MKV 内封文本字幕轨 */}
+            {ffmpegSubtitles.filter((s) => s.textBased).length > 0 && onSelectFfmpegSubtitle && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-zinc-400">
+                  MKV 内封字幕轨（内置实时抽取）
+                </div>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {ffmpegSubtitles
+                    .filter((s) => s.textBased)
+                    .map((track) => {
+                      const active = activeFfmpegSubIndex === track.subIndex;
+                      const busy = extractingSubIndex === track.subIndex;
+                      return (
+                        <button
+                          key={track.subIndex}
+                          disabled={busy}
+                          onClick={() => onSelectFfmpegSubtitle(track)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                              : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          <span className="truncate">{track.title}</span>
+                          <span className="text-[10px] text-zinc-400 shrink-0">
+                            {busy ? '抽取中…' : active ? '已启用' : track.codec.toUpperCase()}
+                          </span>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
             )}
@@ -407,6 +460,33 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
 
         {tab === 'audio' && (
           <>
+            {ffmpegAudioTracks.length > 0 && onSelectFfmpegAudio && (
+              <div className="space-y-1.5 pb-3 border-b border-white/[0.07]">
+                <div className="text-zinc-300 font-medium">
+                  影片内封多音轨（内置 AAC 实时转码切换）
+                </div>
+                <div className="space-y-1 max-h-32 overflow-y-auto">
+                  {ffmpegAudioTracks.map((track) => {
+                    const active = activeFfmpegAudioIndex === track.audioIndex;
+                    return (
+                      <button
+                        key={track.audioIndex}
+                        onClick={() => onSelectFfmpegAudio(track.audioIndex)}
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span className="truncate">{track.title}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {embeddedAudioTracks.length > 0 && (
               <div className="space-y-1.5 pb-3 border-b border-white/[0.07]">
                 <div className="text-zinc-300 font-medium">内嵌音轨切换</div>

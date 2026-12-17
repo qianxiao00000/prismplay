@@ -106,6 +106,10 @@ const prismApi = {
     getScanProgress: () => ipcRenderer.invoke('library:getScanProgress'),
     rematchTmdb: (itemId: string, mediaType: 'movie' | 'tv', tmdbId: number) =>
       ipcRenderer.invoke('library:rematchTmdb', itemId, mediaType, tmdbId),
+    rescrapeUnmatched: () => ipcRenderer.invoke('library:rescrapeUnmatched'),
+    renameItem: (itemId: string, newTitle: string) =>
+      ipcRenderer.invoke('library:renameItem', itemId, newTitle),
+    removeItem: (itemId: string) => ipcRenderer.invoke('library:removeItem', itemId),
     removeSource: (sourceId: string) => ipcRenderer.invoke('library:removeSource', sourceId),
     clear: () => ipcRenderer.invoke('library:clear'),
     onScanProgress: (cb: (progress: unknown) => void) => {
@@ -181,10 +185,30 @@ const prismApi = {
     }) => ipcRenderer.invoke('player:launchExternal', payload),
   },
 
+  // 本机代理端口自动探测
+  proxy: {
+    detect: () => ipcRenderer.invoke('proxy:detect'),
+  },
+
+  // 内置 FFmpeg 音轨探测、无损视频+AAC实时转码与 MKV 内封字幕抽取
+  ffmpeg: {
+    probe: (sourceId: string, rawUrl: string) =>
+      ipcRenderer.invoke('ffmpeg:probe', sourceId, rawUrl),
+    getTranscodeUrl: (
+      sourceId: string,
+      rawUrl: string,
+      startSec?: number,
+      audioIndex?: number
+    ) => ipcRenderer.invoke('ffmpeg:getTranscodeUrl', sourceId, rawUrl, startSec, audioIndex),
+    extractSubtitle: (sourceId: string, rawUrl: string, subIndex: number) =>
+      ipcRenderer.invoke('ffmpeg:extractSubtitle', sourceId, rawUrl, subIndex),
+  },
+
   // 自动更新
   updater: {
     check: () => ipcRenderer.invoke('updater:check'),
     getState: () => ipcRenderer.invoke('updater:getState'),
+    openReleases: (url?: string) => ipcRenderer.invoke('updater:openReleases', url),
     quitAndInstall: () => ipcRenderer.invoke('updater:quitAndInstall'),
     onStatus: (cb: (state: unknown) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, state: unknown) => cb(state);

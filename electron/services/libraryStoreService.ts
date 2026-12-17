@@ -303,6 +303,50 @@ class LibraryStoreService {
     this.store.set('scannedFiles', keptScanned);
   }
 
+  getUnmatchedItems(): Array<LibraryItemRecord & { episodes: LibraryEpisodeRecord[] }> {
+    return this.getAllItemsWithEpisodes().filter((item) => !item.matched || !item.posterUrl);
+  }
+
+  renameItem(itemId: string, newTitle: string): LibraryItemRecord | null {
+    this.ensureSyncedDir();
+    const trimmed = newTitle.trim();
+    if (!trimmed) return null;
+    const items = this.store.get('items') || {};
+    const target = items[itemId];
+    if (!target) return null;
+    const updated: LibraryItemRecord = {
+      ...target,
+      title: trimmed,
+      updatedAt: Date.now(),
+    };
+    items[itemId] = updated;
+    this.store.set('items', items);
+    return updated;
+  }
+
+  removeItem(itemId: string): boolean {
+    this.ensureSyncedDir();
+    const items = this.store.get('items') || {};
+    if (!items[itemId]) return false;
+    delete items[itemId];
+    this.store.set('items', items);
+
+    const episodes = this.store.get('episodes') || {};
+    const keptEpisodes: Record<string, LibraryEpisodeRecord> = {};
+    for (const [k, ep] of Object.entries(episodes)) {
+      if (ep.itemId !== itemId) keptEpisodes[k] = ep;
+    }
+    this.store.set('episodes', keptEpisodes);
+
+    const scanned = this.store.get('scannedFiles') || {};
+    const keptScanned: Record<string, ScannedFileIndex> = {};
+    for (const [k, idx] of Object.entries(scanned)) {
+      if (idx.itemId !== itemId) keptScanned[k] = idx;
+    }
+    this.store.set('scannedFiles', keptScanned);
+    return true;
+  }
+
   clearLibrary() {
     this.ensureSyncedDir();
     this.store.store = { ...DEFAULT_LIBRARY };

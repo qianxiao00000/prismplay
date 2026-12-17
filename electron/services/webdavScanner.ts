@@ -610,6 +610,112 @@ class WebDavScannerService {
       this.scanning = false;
     }
   }
+
+  /**
+   * 专门对海报墙中尚未匹配到封面/简介的条目重新清洗片名并批量补刮 TMDB（无需重扫网盘）
+   */
+  async rescrapeUnmatched(win: BrowserWindow | null): Promise<LibraryScanProgress> {
+    if (this.scanning) return this.lastProgress;
+    this.scanning = true;
+
+    try {
+      const unmatched = libraryStoreService.getUnmatchedItems();
+      if (unmatched.length === 0) {
+        const done: LibraryScanProgress = {
+          running: false,
+          phase: 'done',
+          scannedDirs: 0,
+          discoveredVideos: 0,
+          newVideos: 0,
+          scrapedCount: 0,
+          scrapeTotal: 0,
+          message: '所有影片均已完成 TMDB 匹配',
+        };
+        this.emit(win, done);
+        return done;
+      }
+
+      if (!storeService.getSettings().tmdbApiKey?.trim()) {
+        const errState: LibraryScanProgress = {
+          running: false,
+          phase: 'error',
+          scannedDirs: 0,
+          discoveredVideos: 0,
+          newVideos: 0,
+          scrapedCount: 0,
+          scrapeTotal: unmatched.length,
+          message: '请先在「设置 → 播放与桌面」填写 TMDB API Key',
+        };
+        this.emit(win, errState);
+        return errState;
+      }
+
+      let scrapedCount = 0;
+      let matchedSuccess = 0;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < unmatched.length) {
+          const item = unmatched[cursor++];
+          // 先用新版文件名解析器把之前脏名字洗干净
+          const firstEp = item.episodes[0];
+          const reparsed = firstEp ? parseMediaFilename(firstEp.filePath) : null;
+          const cleanName = reparsed?.cleanTitle || item.title;
+          const cleanYear = reparsed?.year || item.year;
+
+          if (cleanName && cleanName !== item.title) {
+            libraryStoreService.renameItem(item.id, cleanName);
+          }
+
+          this.emit(win, {
+            running: true,
+            phase: 'scraping',
+            scannedDirs: 0,
+            discoveredVideos: unmatched.length,
+            newVideos: 0,
+            scrapedCount,
+            scrapeTotal: unmatched.length,
+            message: `正在补刮 TMDB（${scrapedCount + 1}/${unmatched.length}）：${cleanName}`,
+          });
+
+          const seasons = Array.from(new Set(item.episodes.map((e) => e.seasonNumber || 1)));
+          const meta = await scrapeTmdbMetadata(
+            cleanName,
+            cleanYear,
+            item.mediaType,
+            seasons
+          );
+          if (meta) {
+            libraryStoreService.applyTmdbMetadataToItem(item.id, meta);
+            matchedSuccess += 1;
+          }
+          scrapedCount += 1;
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(3, unmatched.length) }, () => worker())
+      );
+
+      const done: LibraryScanProgress = {
+        running: false,
+        phase: 'done',
+        scannedDirs: 0,
+        discoveredVideos: unmatched.length,
+        newVideos: 0,
+        scrapedCount: matchedSuccess,
+        scrapeTotal: unmatched.length,
+        message:
+          matchedSuccess > 0
+            ? `补刮完成：成功匹配 ${matchedSuccess}/${unmatched.length} 部影片`
+            : `补刮完成，但 ${unmatched.length} 部均未获取到 TMDB 结果，请检查代理与 TMDB 连通性`,
+      };
+      this.emit(win, done);
+      return done;
+    } finally {
+      this.scanning = false;
+    }
+  }
 }
 
 export const webdavScanner = new WebDavScannerService();

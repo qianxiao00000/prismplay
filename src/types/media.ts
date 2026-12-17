@@ -178,6 +178,7 @@ export interface AppSettings {
   tmdbApiKey: string;
   tmdbApiBaseUrl: string;
   tmdbImageBaseUrl: string;
+  proxyUrl: string;
   alistExePath: string;
   alistAutoStart: boolean;
   externalPlayerPath: string;
@@ -349,6 +350,39 @@ export interface UpdateStatePayload {
   releaseNotes?: string;
   percent?: number;
   message?: string;
+  downloadUrl?: string;
+}
+
+export interface DetectedProxyItem {
+  name: string;
+  url: string;
+  port: number;
+}
+
+export interface ProbedAudioTrack {
+  audioIndex: number;
+  codec: string;
+  language: string;
+  title: string;
+  channels: string;
+  browserSupported: boolean;
+}
+
+export interface ProbedSubtitleTrack {
+  subIndex: number;
+  codec: string;
+  language: string;
+  title: string;
+  textBased: boolean;
+}
+
+export interface MediaProbeResult {
+  available: boolean;
+  durationSec: number;
+  videoCodec: string;
+  needsAudioTranscode: boolean;
+  audioTracks: ProbedAudioTrack[];
+  subtitleTracks: ProbedSubtitleTrack[];
 }
 
 export interface ActivePlaybackSession {

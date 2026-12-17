@@ -5,12 +5,14 @@ import {
   AppSettings,
   CachedMediaItem,
   CustomDetailParseResult,
+  DetectedProxyItem,
   DlnaDeviceInfo,
   FavoriteItem,
   HistoryItem,
   LibraryItemWithEpisodes,
   LibraryScanProgress,
   MediaPreference,
+  MediaProbeResult,
   RouteSpeedResult,
   SourceConfig,
   SourceHealthCheckItem,
@@ -108,6 +110,9 @@ export interface PrismApi {
       mediaType: 'movie' | 'tv',
       tmdbId: number
     ) => Promise<{ ok: boolean; item?: LibraryItemWithEpisodes | null; message?: string }>;
+    rescrapeUnmatched: () => Promise<LibraryScanProgress>;
+    renameItem: (itemId: string, newTitle: string) => Promise<unknown>;
+    removeItem: (itemId: string) => Promise<boolean>;
     removeSource: (sourceId: string) => Promise<boolean>;
     clear: () => Promise<boolean>;
     onScanProgress: (cb: (progress: LibraryScanProgress) => void) => () => void;
@@ -185,9 +190,27 @@ export interface PrismApi {
     stop: () => Promise<AlistRuntimeStatus>;
     pickExe: () => Promise<string | null>;
   };
+  proxy: {
+    detect: () => Promise<DetectedProxyItem[]>;
+  };
+  ffmpeg: {
+    probe: (sourceId: string, rawUrl: string) => Promise<MediaProbeResult>;
+    getTranscodeUrl: (
+      sourceId: string,
+      rawUrl: string,
+      startSec?: number,
+      audioIndex?: number
+    ) => Promise<string>;
+    extractSubtitle: (
+      sourceId: string,
+      rawUrl: string,
+      subIndex: number
+    ) => Promise<{ ok: boolean; content?: string; cachedPath?: string; message?: string }>;
+  };
   updater: {
     check: () => Promise<UpdateStatePayload>;
     getState: () => Promise<UpdateStatePayload>;
+    openReleases: (url?: string) => Promise<void>;
     quitAndInstall: () => Promise<void>;
     onStatus: (cb: (state: UpdateStatePayload) => void) => () => void;
   };

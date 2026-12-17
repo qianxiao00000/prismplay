@@ -3,14 +3,17 @@ import { useNavigate } from 'react-router-dom';
 import {
   Clock,
   Compass,
+  Edit3,
   Film,
   FolderOpen,
   Globe,
   HardDrive,
   Loader2,
   RefreshCw,
+  SearchCheck,
   Sparkles,
   Star,
+  Trash2,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import {
@@ -34,9 +37,11 @@ export const Home: React.FC = () => {
     libraryItems,
     scanProgress,
     startLibraryScan,
+    refreshLibrary,
     openDetail,
     openLibraryDetail,
     openPlayer,
+    showToast,
   } = useApp();
 
   // 影院海报墙筛选与排序
@@ -44,6 +49,19 @@ export const Home: React.FC = () => {
   const [genreFilter, setGenreFilter] = useState<string>('全部');
   const [sortMode, setSortMode] = useState<SortMode>('addedAt');
   const [rematchTarget, setRematchTarget] = useState<LibraryItemWithEpisodes | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    item: LibraryItemWithEpisodes;
+  } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<LibraryItemWithEpisodes | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  useEffect(() => {
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, []);
 
   // 原有标准 JSON/M3U 聚合片库
   const [catalog, setCatalog] = useState<AggregatedMediaItem[]>([]);
@@ -215,6 +233,22 @@ export const Home: React.FC = () => {
                     <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
                     原始文件浏览
                   </button>
+                  {libraryItems.some((i) => !i.matched || !i.posterUrl) && (
+                    <button
+                      onClick={async () => {
+                        const res = await window.prismApi?.library.rescrapeUnmatched();
+                        await refreshLibrary();
+                        if (res?.message) {
+                          showToast(res.message, res.phase === 'error' ? 'warning' : 'success');
+                        }
+                      }}
+                      disabled={scanProgress?.running}
+                      className="h-8 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-xs text-amber-200 flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <SearchCheck className="w-3.5 h-3.5" />
+                      补刮未匹配
+                    </button>
+                  )}
                   <button
                     onClick={() => void startLibraryScan()}
                     disabled={scanProgress?.running}
@@ -323,7 +357,7 @@ export const Home: React.FC = () => {
                       key={item.id}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setRematchTarget(item);
+                        setContextMenu({ x: e.clientX, y: e.clientY, item });
                       }}
                       className="group relative flex flex-col"
                     >
@@ -480,6 +514,100 @@ export const Home: React.FC = () => {
               )}
             </section>
           )}
+        </div>
+      )}
+
+      {/* 右键海报快捷菜单：重匹配 TMDB / 手动重命名 / 从海报墙移除 */}
+      {contextMenu && (
+        <div
+          className="fixed z-[90] w-44 py-1.5 rounded-xl glass-panel shadow-glass border border-white/10 text-xs"
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 190),
+            top: Math.min(contextMenu.y, window.innerHeight - 140),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              setRematchTarget(contextMenu.item);
+              setContextMenu(null);
+            }}
+            className="w-full px-3.5 py-2 text-left text-zinc-200 hover:bg-sky-500/20 hover:text-sky-200 flex items-center gap-2"
+          >
+            <SearchCheck className="w-3.5 h-3.5 text-sky-400" />
+            重新匹配 TMDB
+          </button>
+          <button
+            onClick={() => {
+              setRenameTarget(contextMenu.item);
+              setRenameDraft(contextMenu.item.title);
+              setContextMenu(null);
+            }}
+            className="w-full px-3.5 py-2 text-left text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2"
+          >
+            <Edit3 className="w-3.5 h-3.5 text-zinc-400" />
+            手动修改片名
+          </button>
+          <div className="my-1 border-t border-white/[0.07]" />
+          <button
+            onClick={async () => {
+              const target = contextMenu.item;
+              setContextMenu(null);
+              await window.prismApi?.library.removeItem(target.id);
+              await refreshLibrary();
+              showToast(`已从海报墙移除：${target.title}`, 'info');
+            }}
+            className="w-full px-3.5 py-2 text-left text-rose-300 hover:bg-rose-500/20 flex items-center gap-2"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            从海报墙移除
+          </button>
+        </div>
+      )}
+
+      {/* 手动修改片名弹窗 */}
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-[85] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setRenameTarget(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!renameDraft.trim()) return;
+              await window.prismApi?.library.renameItem(renameTarget.id, renameDraft.trim());
+              await refreshLibrary();
+              showToast(`已改名为：${renameDraft.trim()}`, 'success');
+              setRenameTarget(null);
+            }}
+            className="w-full max-w-sm rounded-2xl glass-panel p-5 space-y-4"
+          >
+            <div className="text-sm font-semibold text-zinc-100">修改显示片名</div>
+            <input
+              type="text"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              placeholder="输入电影或剧集名称"
+              className="w-full h-9 px-3 rounded-lg bg-white/[0.06] border border-white/[0.1] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/60"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="h-8 px-3 rounded-lg bg-white/[0.06] text-xs text-zinc-300"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="h-8 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-xs font-medium"
+              >
+                保存片名
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

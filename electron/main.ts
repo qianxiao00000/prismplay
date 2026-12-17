@@ -17,6 +17,7 @@ import { updaterService } from './services/updaterService';
 import { dlnaService } from './services/dlnaService';
 import { webdavProxyService } from './services/webdavProxyService';
 import { alistManager } from './services/alistManager';
+import { applyElectronProxy } from './services/proxyService';
 
 // 根据设置决定是否关闭硬件解码（需在 app.whenReady 前调用）
 const initialSettings = storeService.getSettings();
@@ -267,7 +268,10 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    const bootSettings = storeService.getSettings();
+    await applyElectronProxy(bootSettings.proxyUrl);
+
     registerIpcHandlers({
       getWindow: () => mainWindow,
       toggleMiniMode,
@@ -283,10 +287,9 @@ if (!gotLock) {
 
     createWindow();
     createTray();
-    registerBossKey(storeService.getSettings().bossKey);
+    registerBossKey(bootSettings.bossKey);
 
     // 若用户配置了本机 alist.exe 且开启自动托管，则在后台静默拉起（无黑框）
-    const bootSettings = storeService.getSettings();
     if (bootSettings.alistAutoStart && bootSettings.alistExePath) {
       void alistManager.start(bootSettings.alistExePath);
     }

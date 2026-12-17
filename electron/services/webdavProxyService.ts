@@ -6,6 +6,7 @@ import https from 'https';
 import path from 'path';
 import { storeService, SourceConfig } from './storeService';
 import { decodeSubtitleBuffer } from './mediaService';
+import { ffmpegService } from './ffmpegService';
 
 interface StreamSession {
   sourceId: string;
@@ -135,6 +136,28 @@ class WebDavProxyService {
     return `http://127.0.0.1:${port}/stream/${token}${ext}`;
   }
 
+  async createTranscodeProxyUrl(
+    sourceId: string,
+    rawUrl: string,
+    startSec = 0,
+    audioIndex = 0
+  ): Promise<string> {
+    const port = await this.ensureStarted();
+    const token = crypto
+      .createHash('sha1')
+      .update(`${sourceId}::${rawUrl}`)
+      .digest('hex');
+    this.sessions.set(token, { sourceId, rawUrl, createdAt: Date.now() });
+    return `http://127.0.0.1:${port}/transcode/${token}.mp4?start=${Math.max(
+      0,
+      startSec
+    ).toFixed(2)}&audio=${Math.max(0, audioIndex)}`;
+  }
+
+  getDirectStreamUrlForToken(sourceId: string, rawUrl: string): Promise<string> {
+    return this.createPlayableProxyUrl(sourceId, rawUrl);
+  }
+
   private async resolveTargetUrl(
     rawUrl: string,
     source?: SourceConfig,
@@ -248,6 +271,57 @@ class WebDavProxyService {
     }
 
     const reqUrl = req.url || '';
+
+    // 1. FFmpeg 无损视频直通 + AAC 实时有声转码路由（支持 start 秒拖动与 audio 音轨切换）
+    const transcodeMatch = reqUrl.match(/^\/transcode\/([a-f0-9]+)/i);
+    if (transcodeMatch) {
+      const token = transcodeMatch[1];
+      const session = this.sessions.get(token);
+      if (!session) {
+        res.writeHead(404);
+        res.end('Session expired');
+        return;
+      }
+
+      const parsedReq = new URL(reqUrl, `http://127.0.0.1:${this.port}`);
+      const startSec = Number(parsedReq.searchParams.get('start') || 0) || 0;
+      const audioIndex = Number(parsedReq.searchParams.get('audio') || 0) || 0;
+
+      // 把本地直通代理地址喂给 ffmpeg，既享 302 剥离 Auth，又不暴露密码
+      const localInputUrl = /^https?:\/\//i.test(session.rawUrl)
+        ? `http://127.0.0.1:${this.port}/stream/${token}.mkv`
+        : session.rawUrl.replace(/^file:\/\/\/?/i, '');
+
+      const ff = ffmpegService.spawnRemuxAacStream(localInputUrl, startSec, audioIndex);
+      if (!ff || !ff.stdout) {
+        res.writeHead(500);
+        res.end('FFmpeg unavailable');
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Cache-Control': 'no-cache',
+      });
+
+      const cleanup = () => {
+        try {
+          if (!ff.killed) ff.kill();
+        } catch {
+          // ignore
+        }
+      };
+
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      ff.stdout.pipe(res);
+      ff.on('close', () => {
+        if (!res.writableEnded) res.end();
+      });
+      return;
+    }
+
+    // 2. 原画 302 鉴权隔离直通流路由
     const match = reqUrl.match(/^\/stream\/([a-f0-9]+)/i);
     if (!match) {
       res.writeHead(404);
