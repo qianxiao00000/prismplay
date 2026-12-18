@@ -118,6 +118,8 @@ export const Player: React.FC = () => {
   const transcodeStartRef = useRef(0);
   const useTranscodeRef = useRef(false);
   const probedDurationRef = useRef(0);
+  const subtitleCuesRef = useRef<SubtitleCue[]>([]);
+  const subtitleOffsetRef = useRef(0);
 
   useEffect(() => {
     transcodeStartRef.current = transcodeStartSec;
@@ -128,6 +130,12 @@ export const Player: React.FC = () => {
   useEffect(() => {
     probedDurationRef.current = probedDuration;
   }, [probedDuration]);
+  useEffect(() => {
+    subtitleCuesRef.current = subtitleCues;
+  }, [subtitleCues]);
+  useEffect(() => {
+    subtitleOffsetRef.current = pref.subtitleOffsetSec;
+  }, [pref.subtitleOffsetSec]);
 
   // 音频增强
   const [volumePercent, setVolumePercent] = useState(100);
@@ -154,6 +162,15 @@ export const Player: React.FC = () => {
   // 跳过片头浮层 & 5 秒连播倒计时 & 睡眠定时器
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+
+  // 字幕轨切换、时间轴偏移微调或暂停状态下，立即刷新当前画面字幕（修复异步加载字幕后的闭包滞后）
+  useEffect(() => {
+    if (subtitleCues.length > 0) {
+      setCurrentSubtitle(getActiveSubtitleText(subtitleCues, currentTime, pref.subtitleOffsetSec));
+    } else {
+      setCurrentSubtitle('');
+    }
+  }, [subtitleCues, currentTime, pref.subtitleOffsetSec]);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
   const nextCountdownCancelledRef = useRef(false);
   const preloadedNextUrlRef = useRef<string | null>(null);
@@ -982,9 +999,10 @@ export const Player: React.FC = () => {
       setCurrentTime(ct);
       setDuration(dur);
 
-      // 实时渲染外挂字幕
-      if (subtitleCues.length > 0) {
-        setCurrentSubtitle(getActiveSubtitleText(subtitleCues, ct, pref.subtitleOffsetSec));
+      // 实时渲染外挂/内封字幕（读取最新 Ref，避免事件监听闭包持有空数组）
+      const activeCues = subtitleCuesRef.current;
+      if (activeCues.length > 0) {
+        setCurrentSubtitle(getActiveSubtitleText(activeCues, ct, subtitleOffsetRef.current));
       } else {
         setCurrentSubtitle('');
       }

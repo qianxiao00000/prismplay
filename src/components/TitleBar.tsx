@@ -139,7 +139,7 @@ export const TitleBar: React.FC = () => {
                 <X className="w-3 h-3" />
               </button>
             ) : (
-              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-500 font-mono">
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-500 font-mono whitespace-nowrap shrink-0">
                 Ctrl K
               </kbd>
             )}
