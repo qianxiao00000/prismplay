@@ -95,6 +95,13 @@ export interface MediaPreference {
   preferredSubtitleName?: string;
 }
 
+export interface SheetBookmark {
+  id: string;
+  name: string;
+  url: string;
+  addedAt: number;
+}
+
 export interface AppSettings {
   hardwareAcceleration: boolean;
   tmdbApiKey: string;
@@ -113,6 +120,7 @@ export interface AppSettings {
   autoCheckUpdate: boolean;
   defaultPlaybackRate: number;
   autoSkipIntroOutro: boolean;
+  sheetBookmarks: SheetBookmark[];
 }
 
 export interface StoreSchema {
@@ -146,6 +154,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdate: true,
   defaultPlaybackRate: 1,
   autoSkipIntroOutro: false,
+  sheetBookmarks: [],
 };
 
 const DEFAULT_DATA: StoreSchema = {

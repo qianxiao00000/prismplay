@@ -21,6 +21,7 @@ import { HistoryItem, LibraryItemWithEpisodes } from '@/types/media';
 import { EmptyOnboarding } from '@/components/EmptyOnboarding';
 import { ContinueWatchCard } from '@/components/MediaCard';
 import { TmdbMatchModal } from '@/components/TmdbMatchModal';
+import { CloudDriveBadge, detectLibraryItemDrive } from '@/utils/cloudDrive';
 
 type MediaTypeFilter = 'all' | 'movie' | 'tv' | 'unmatched';
 type SortMode = 'addedAt' | 'rating' | 'year';
@@ -39,6 +40,7 @@ export const Home: React.FC = () => {
     showToast,
   } = useApp();
 
+  const [driveFilter, setDriveFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<MediaTypeFilter>('all');
   const [genreFilter, setGenreFilter] = useState<string>('全部');
   const [sortMode, setSortMode] = useState<SortMode>('addedAt');
@@ -104,8 +106,26 @@ export const Home: React.FC = () => {
     return Array.from(set).slice(0, 16);
   }, [libraryItems]);
 
+  // 统计各云盘（夸克/百度/其他）影片数量，用于顶部云盘筛选胶囊
+  const driveGroups = useMemo(() => {
+    const map = new Map<string, { badge: CloudDriveBadge; count: number }>();
+    libraryItems.forEach((item) => {
+      const badge = detectLibraryItemDrive(item);
+      const existing = map.get(badge.key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(badge.key, { badge, count: 1 });
+      }
+    });
+    return Array.from(map.values());
+  }, [libraryItems]);
+
   const filteredLibraryItems = useMemo(() => {
     const list = libraryItems.filter((item) => {
+      if (driveFilter !== 'all' && detectLibraryItemDrive(item).key !== driveFilter) {
+        return false;
+      }
       if (typeFilter === 'unmatched') {
         if (item.matched && item.posterUrl) return false;
       } else if (typeFilter !== 'all' && item.mediaType !== typeFilter) {
@@ -120,7 +140,7 @@ export const Home: React.FC = () => {
       if (sortMode === 'year') return Number(b.year || 0) - Number(a.year || 0);
       return (b.addedAt || 0) - (a.addedAt || 0);
     });
-  }, [libraryItems, typeFilter, genreFilter, sortMode]);
+  }, [libraryItems, driveFilter, typeFilter, genreFilter, sortMode]);
 
   const handlePlayHero = (item: LibraryItemWithEpisodes) => {
     const media = libraryItemToMedia(item);
@@ -351,8 +371,41 @@ export const Home: React.FC = () => {
 
             {/* 3. 吸顶精简筛选工具栏 + 影院海报墙 */}
             <section className="space-y-4">
-              <div className="sticky top-0 z-20 -mx-7 px-7 py-3 bg-[#0C0D11]/88 backdrop-blur-xl border-b border-white/[0.05] flex flex-wrap items-center justify-between gap-3">
-                {/* 左侧：分类胶囊 + 横向滚动题材 */}
+              <div className="sticky top-0 z-20 -mx-7 px-7 py-3 bg-[#0C0D11]/90 backdrop-blur-xl border-b border-white/[0.05] space-y-2.5">
+                {/* 云盘切换胶囊行（清晰区分夸克网盘 / 百度网盘等资源） */}
+                {driveGroups.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <button
+                      onClick={() => setDriveFilter('all')}
+                      className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 transition-all border ${
+                        driveFilter === 'all'
+                          ? 'bg-white text-zinc-950 border-white shadow-sm'
+                          : 'bg-white/[0.04] text-zinc-300 border-white/[0.08] hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      全部云盘 ({libraryItems.length})
+                    </button>
+                    {driveGroups.map(({ badge, count }) => {
+                      const active = driveFilter === badge.key;
+                      return (
+                        <button
+                          key={badge.key}
+                          onClick={() => setDriveFilter(badge.key)}
+                          className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 transition-all border ${
+                            active
+                              ? `${badge.activeTabClass} border-transparent`
+                              : 'bg-white/[0.04] text-zinc-300 border-white/[0.08] hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          {badge.label} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  {/* 左侧：分类胶囊 + 横向滚动题材 */}
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06] shrink-0">
                     {(
@@ -449,6 +502,7 @@ export const Home: React.FC = () => {
                     {scanProgress?.running ? '扫描中…' : '扫描更新'}
                   </button>
                 </div>
+                </div>
               </div>
 
               {/* 实时扫描进度条 */}
@@ -468,7 +522,9 @@ export const Home: React.FC = () => {
               {/* 海报网格 */}
               {filteredLibraryItems.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-5">
-                  {filteredLibraryItems.map((item) => (
+                  {filteredLibraryItems.map((item) => {
+                    const drive = detectLibraryItemDrive(item);
+                    return (
                     <button
                       key={item.id}
                       onClick={() => openLibraryDetail(item)}
@@ -476,7 +532,7 @@ export const Home: React.FC = () => {
                         e.preventDefault();
                         setContextMenu({ x: e.clientX, y: e.clientY, item });
                       }}
-                      title="点击查看详情，右键可重匹配 TMDB 或改名"
+                      title={`[${drive.label}] 点击查看详情，右键可重匹配 TMDB 或改名`}
                       className="group flex flex-col text-left focus:outline-none"
                     >
                       <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-sky-400/45 transition-all duration-200 group-hover:-translate-y-1">
@@ -508,7 +564,14 @@ export const Home: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* 右上角：仅保留精致评分徽章 */}
+                        {/* 左上角：所属网盘微标（夸克 / 百度） */}
+                        <span
+                          className={`absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded-md backdrop-blur-md text-[10px] font-medium border ${drive.badgeClass}`}
+                        >
+                          {drive.shortLabel}
+                        </span>
+
+                        {/* 右上角：精致评分徽章 */}
                         {item.rating && item.rating > 0 ? (
                           <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-md text-[10px] font-semibold text-amber-300 border border-white/10 flex items-center gap-0.5 tabular-nums">
                             <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
@@ -542,7 +605,8 @@ export const Home: React.FC = () => {
                         </div>
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="py-16 rounded-2xl cinema-card flex flex-col items-center justify-center gap-3 text-zinc-400">
@@ -563,6 +627,7 @@ export const Home: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => {
+                          setDriveFilter('all');
                           setTypeFilter('all');
                           setGenreFilter('全部');
                         }}

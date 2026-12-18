@@ -203,6 +203,7 @@ function createWindow() {
       nodeIntegration: false,
       webSecurity: false,
       sandbox: false,
+      webviewTag: true,
     },
   };
 
@@ -269,6 +270,18 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    // 拦截片单工作台 <webview> 内点击链接触发的新窗口，自动在当前 webview 内平滑打开（方便从腾讯文档直达夸克/百度网盘转存）
+    app.on('web-contents-created', (_event, contents) => {
+      if (contents.getType() === 'webview') {
+        contents.setWindowOpenHandler(({ url }) => {
+          if (url && /^https?:\/\//i.test(url)) {
+            void contents.loadURL(url);
+          }
+          return { action: 'deny' };
+        });
+      }
+    });
+
     const bootSettings = storeService.getSettings();
     await applyElectronProxy(bootSettings.proxyUrl);
     await webdavProxyService.ensureStarted();

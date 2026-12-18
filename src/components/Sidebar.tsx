@@ -1,11 +1,12 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Bookmark, Clock, Film, FolderOpen, Search, Settings } from 'lucide-react';
+import { Bookmark, Clock, FileSpreadsheet, Film, FolderOpen, Search, Settings } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 
 const PRIMARY_ITEMS = [
   { path: '/', label: '海报墙', icon: Film },
   { path: '/files', label: '云盘', icon: FolderOpen },
+  { path: '/discover', label: '片单', icon: FileSpreadsheet },
   { path: '/search', label: '搜索', icon: Search },
 ];
 

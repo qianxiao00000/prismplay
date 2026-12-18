@@ -15,6 +15,7 @@ import {
 import { libraryItemToMedia, useApp } from '@/context/AppContext';
 import { TmdbMetadata } from '@/types/media';
 import { extractAmbientColor } from '@/utils/colorExtract';
+import { detectCloudDrive } from '@/utils/cloudDrive';
 import { TmdbMatchModal } from '@/components/TmdbMatchModal';
 
 export const Detail: React.FC = () => {
@@ -116,6 +117,10 @@ export const Detail: React.FC = () => {
   const displayRating = tmdb?.rating || selectedDetailMedia.rating;
   const displayGenres = tmdb?.genres?.length ? tmdb.genres : selectedDetailMedia.genres || [];
   const displaySpecs = selectedDetailMedia.specs || [];
+  const driveBadge = detectCloudDrive(
+    selectedDetailMedia.sourceName,
+    allEpisodes[0]?.url || ''
+  );
 
   const handlePlayEpisode = (episodeIndex: number, resumeSec = 0) => {
     if (!currentRoute || !currentRoute.episodes[episodeIndex]) return;
@@ -235,6 +240,11 @@ export const Detail: React.FC = () => {
             {/* 右侧影片元数据与主操作 */}
             <div className="flex-1 min-w-0 pt-1">
               <div className="flex flex-wrap items-center gap-2 mb-2.5">
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${driveBadge.badgeClass}`}
+                >
+                  {driveBadge.label}
+                </span>
                 {displayRating && displayRating > 0 ? (
                   <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-xs font-semibold text-amber-300 flex items-center gap-1 tabular-nums">
                     <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />

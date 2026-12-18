@@ -158,6 +158,13 @@ export interface MediaPreference {
   preferredSubtitleName?: string;
 }
 
+export interface SheetBookmark {
+  id: string;
+  name: string;
+  url: string;
+  addedAt: number;
+}
+
 export interface AppSettings {
   hardwareAcceleration: boolean;
   tmdbApiKey: string;
@@ -176,6 +183,7 @@ export interface AppSettings {
   autoCheckUpdate: boolean;
   defaultPlaybackRate: number;
   autoSkipIntroOutro: boolean;
+  sheetBookmarks: SheetBookmark[];
 }
 
 export interface StoreSchema {
