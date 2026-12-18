@@ -198,9 +198,9 @@ class FfmpegService {
         [
           '-hide_banner',
           '-analyzeduration',
-          '3000000',
+          '1500000',
           '-probesize',
-          '5000000',
+          '1500000',
           '-i',
           inputUrl,
         ],
@@ -252,14 +252,24 @@ class FfmpegService {
     const ffmpegPath = getFfmpegPath();
     if (!ffmpegPath) return null;
 
-    const args: string[] = ['-hide_banner', '-loglevel', 'error'];
+    const args: string[] = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-probesize',
+      '1500000',
+      '-analyzeduration',
+      '1500000',
+      '-fflags',
+      '+genpts+discardcorrupt',
+    ];
 
     if (startSec > 0.5) {
       args.push('-ss', startSec.toFixed(2));
     }
 
     if (/^https?:\/\//i.test(inputUrl)) {
-      args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+      args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3');
     }
 
     args.push(
@@ -274,9 +284,15 @@ class FfmpegService {
       '-c:a',
       'aac',
       '-b:a',
-      '256k',
+      '192k',
       '-ac',
       '2',
+      '-avoid_negative_ts',
+      'make_zero',
+      '-muxdelay',
+      '0',
+      '-muxpreload',
+      '0',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
       '-f',

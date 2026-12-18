@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
@@ -95,6 +96,7 @@ class WebDavProxyService {
   private port = 0;
   private sessions = new Map<string, StreamSession>();
   private redirectCache = new Map<string, RedirectCacheEntry>();
+  private activeTranscodeProcs = new Map<string, ChildProcess>();
 
   async ensureStarted(): Promise<number> {
     if (this.server && this.port > 0) return this.port;
@@ -310,12 +312,23 @@ class WebDavProxyService {
         ? `http://127.0.0.1:${this.port}/stream/${token}.mkv`
         : session.rawUrl.replace(/^file:\/\/\/?/i, '');
 
+      // 先立刻终止同一影片的旧 FFmpeg 进程，把网盘带宽 100% 让给新的拖动位置，防止并发限速或回弹
+      const prevProc = this.activeTranscodeProcs.get(token);
+      if (prevProc && !prevProc.killed) {
+        try {
+          prevProc.kill();
+        } catch {
+          // ignore
+        }
+      }
+
       const ff = ffmpegService.spawnRemuxAacStream(localInputUrl, startSec, audioIndex);
       if (!ff || !ff.stdout) {
         res.writeHead(500);
         res.end('FFmpeg unavailable');
         return;
       }
+      this.activeTranscodeProcs.set(token, ff);
 
       res.writeHead(200, {
         'Content-Type': 'video/mp4',
@@ -323,6 +336,9 @@ class WebDavProxyService {
       });
 
       const cleanup = () => {
+        if (this.activeTranscodeProcs.get(token) === ff) {
+          this.activeTranscodeProcs.delete(token);
+        }
         try {
           if (!ff.killed) ff.kill();
         } catch {
@@ -362,7 +378,12 @@ class WebDavProxyService {
     try {
       let opened = await this.openUpstreamStream(session.rawUrl, source, method, rangeHeader, false);
       const firstStatus = opened.res.statusCode || 0;
-      if (firstStatus === 401 || firstStatus === 403) {
+      // 若直链过期 (401/403) 或带 Range 拖动时上游意外返回 200（会导致浏览器退回开头），强制刷新 302 重试一次
+      if (
+        firstStatus === 401 ||
+        firstStatus === 403 ||
+        (rangeHeader && rangeHeader !== 'bytes=0-' && firstStatus === 200)
+      ) {
         opened.res.destroy();
         opened.req.destroy();
         opened = await this.openUpstreamStream(session.rawUrl, source, method, rangeHeader, true);

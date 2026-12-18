@@ -628,6 +628,9 @@ export const Player: React.FC = () => {
       }
 
       try {
+        // 先让主视频流抢占全部带宽完成首帧出画，1.2 秒后再轻量探测音轨/时长
+        await new Promise((r) => setTimeout(r, 1200));
+        if (cancelled) return;
         const probe = await window.prismApi.ffmpeg.probe(sourceId, rawUrl);
         if (cancelled || !probe.available) return;
 
@@ -651,9 +654,11 @@ export const Player: React.FC = () => {
           }
         }
 
+        // 仅对本地文件自动抽取内封字幕；远程网盘大文件不自动全片抽字幕（避免拖垮网盘播放带宽）
         const hasExternalSubs = Boolean(currentEpisode?.subtitles?.length);
         const textSubs = (probe.subtitleTracks || []).filter((s) => s.textBased);
-        if (!hasExternalSubs && textSubs.length > 0) {
+        const isRemoteStream = /^https?:\/\//i.test(rawUrl);
+        if (!hasExternalSubs && !isRemoteStream && textSubs.length > 0) {
           const preferred =
             textSubs.find((s) => /(chi|zho|zh|chs|cht|简|繁|中)/i.test(`${s.language} ${s.title}`)) ||
             textSubs[0];
