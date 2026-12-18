@@ -231,13 +231,24 @@ export const Player: React.FC = () => {
     [activePlayback?.mediaKey]
   );
 
-  // 保存断点续播进度
+  // 保存断点续播进度（自动兼容 FFmpeg 转码模式下的真实时间轴）
   const saveProgressNow = useCallback(
     (overrideTime?: number, overrideDuration?: number) => {
       if (!activePlayback || !currentRoute || !currentEpisode) return;
       const art = artRef.current;
-      const t = overrideTime ?? art?.currentTime ?? currentTime;
-      const d = overrideDuration ?? art?.duration ?? duration;
+      const rawT = overrideTime ?? art?.currentTime ?? currentTime;
+      const t =
+        overrideTime !== undefined
+          ? overrideTime
+          : useTranscodeRef.current
+          ? transcodeStartRef.current + (art?.currentTime ?? 0)
+          : rawT;
+      const d =
+        overrideDuration !== undefined
+          ? overrideDuration
+          : useTranscodeRef.current && probedDurationRef.current > 0
+          ? probedDurationRef.current
+          : art?.duration ?? duration;
       if (!Number.isFinite(t) || t < 0) return;
 
       const watched = new Set(watchedEpisodes);
@@ -249,6 +260,7 @@ export const Player: React.FC = () => {
         mediaKey: activePlayback.mediaKey,
         title: activePlayback.title,
         poster: activePlayback.poster,
+        backdropUrl: activePlayback.backdropUrl,
         sourceId: currentRoute.sourceId,
         sourceName: currentRoute.sourceName,
         vodId: activePlayback.vodId,
@@ -950,7 +962,14 @@ export const Player: React.FC = () => {
 
     const onPause = () => {
       void window.prismApi?.power.setBlocker(false);
-      saveProgressNow(video.currentTime, video.duration);
+      const realT = useTranscodeRef.current
+        ? transcodeStartRef.current + (video.currentTime || 0)
+        : video.currentTime || 0;
+      const realD =
+        useTranscodeRef.current && probedDurationRef.current > 0
+          ? probedDurationRef.current
+          : video.duration || 0;
+      saveProgressNow(realT, realD);
     };
 
     const onTimeUpdate = () => {
@@ -996,7 +1015,11 @@ export const Player: React.FC = () => {
 
     const onEnded = () => {
       void window.prismApi?.power.setBlocker(false);
-      saveProgressNow(video.duration, video.duration);
+      const realD =
+        useTranscodeRef.current && probedDurationRef.current > 0
+          ? probedDurationRef.current
+          : video.duration || 0;
+      saveProgressNow(realD, realD);
 
       if (sleepMode === 'episode') {
         setSleepMode('off');
@@ -1049,7 +1072,14 @@ export const Player: React.FC = () => {
 
     return () => {
       clearStallTimer();
-      saveProgressNow(video.currentTime, video.duration);
+      const realT = useTranscodeRef.current
+        ? transcodeStartRef.current + (video.currentTime || 0)
+        : video.currentTime || 0;
+      const realD =
+        useTranscodeRef.current && probedDurationRef.current > 0
+          ? probedDurationRef.current
+          : video.duration || 0;
+      saveProgressNow(realT, realD);
       void window.prismApi?.power.setBlocker(false);
 
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
@@ -1565,9 +1595,9 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* 转码模式下的精准全局时间轴拖动条（支持任意位置秒级定位） */}
+        {/* 转码模式下的统一精准全局时间轴拖动条（已隐藏原生失真进度条，无双进度条割裂） */}
         {useTranscode && probedDuration > 0 && !isMiniMode && !uiIdleHidden && (
-          <div className="absolute left-4 right-4 bottom-14 z-30 px-3.5 py-2 rounded-xl bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-3 text-[11px]">
+          <div className="absolute left-3 right-3 bottom-12 z-30 px-3.5 py-1.5 rounded-full bg-black/75 backdrop-blur-xl border border-white/10 flex items-center gap-3 text-[11px] shadow-xl">
             <span className="text-sky-300 font-mono tabular-nums shrink-0">
               {formatDuration(currentTime)}
             </span>
@@ -1580,7 +1610,7 @@ export const Player: React.FC = () => {
               onMouseUp={(e) => void seekTranscodeTo(Number((e.target as HTMLInputElement).value))}
               onTouchEnd={(e) => void seekTranscodeTo(Number((e.target as HTMLInputElement).value))}
               title="拖动可精准定位至任意秒数（内置 FFmpeg 实时续流）"
-              className="flex-1 accent-sky-400 cursor-pointer h-1.5"
+              className="flex-1 accent-sky-400 cursor-pointer h-1"
             />
             <span className="text-zinc-400 font-mono tabular-nums shrink-0">
               {formatDuration(probedDuration)}
@@ -1610,21 +1640,26 @@ export const Player: React.FC = () => {
         <div
           ref={containerRef}
           className={`w-full h-full ${
+            useTranscode ? '[&_.art-progress]:!hidden [&_.art-control-time]:!hidden' : ''
+          } ${
             isFullscreen && uiIdleHidden ? '[&_.art-bottom]:opacity-0 [&_.art-bottom]:pointer-events-none' : ''
           }`}
         />
 
-        {/* 外挂字幕渲染层（保留在置顶迷你窗模式中！） */}
+        {/* 外挂字幕渲染层（支持自定义字号、颜色、底框透明度，并保留在迷你窗模式中） */}
         {currentSubtitle && (
           <div
             className="pointer-events-none absolute left-4 right-4 z-20 flex justify-center text-center"
             style={{ bottom: `${isMiniMode ? 18 : pref.subtitleBottomPx}px` }}
           >
             <div
-              className="px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-white font-medium whitespace-pre-line leading-snug shadow-lg"
+              className="px-3.5 py-1 rounded-lg font-medium whitespace-pre-line leading-snug"
               style={{
                 fontSize: `${isMiniMode ? Math.max(13, Math.round(pref.subtitleFontSize * 0.65)) : pref.subtitleFontSize}px`,
-                textShadow: '0 2px 6px rgba(0,0,0,0.9)',
+                color: pref.subtitleColor || '#FFFFFF',
+                backgroundColor: `rgba(0, 0, 0, ${pref.subtitleBgOpacity ?? 0.52})`,
+                textShadow:
+                  '0 2px 6px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)',
               }}
             >
               {currentSubtitle}
@@ -1640,10 +1675,10 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* 居中轻量 HUD 提示（音量/快进/截图/字幕偏移） */}
+        {/* 中上方影院毛玻璃 OSD 轻提示（音量/快进/截图/字幕偏移） */}
         {hudText && (
-          <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-40 px-4 py-2 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 text-sm font-medium text-white flex items-center gap-2">
-            {hudText.includes('音量') && <Volume2 className="w-4 h-4 text-sky-400" />}
+          <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/75 backdrop-blur-xl border border-white/15 shadow-2xl text-xs font-medium text-white flex items-center gap-2">
+            {hudText.includes('音量') && <Volume2 className="w-3.5 h-3.5 text-sky-400" />}
             {hudText}
           </div>
         )}

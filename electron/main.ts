@@ -203,7 +203,6 @@ function createWindow() {
       nodeIntegration: false,
       webSecurity: false,
       sandbox: false,
-      webviewTag: true,
     },
   };
 
@@ -251,8 +250,9 @@ function createWindow() {
     void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
   }
 
-  // 自动更新静默检查
+  // 自动更新静默检查 & Alist 状态推送绑定
   updaterService.init(mainWindow, storeService.getSettings().autoCheckUpdate);
+  alistManager.init(mainWindow);
 }
 
 // 单实例锁
@@ -271,6 +271,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     const bootSettings = storeService.getSettings();
     await applyElectronProxy(bootSettings.proxyUrl);
+    await webdavProxyService.ensureStarted();
 
     registerIpcHandlers({
       getWindow: () => mainWindow,

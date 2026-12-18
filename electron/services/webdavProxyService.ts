@@ -7,6 +7,7 @@ import path from 'path';
 import { storeService, SourceConfig } from './storeService';
 import { decodeSubtitleBuffer } from './mediaService';
 import { ffmpegService } from './ffmpegService';
+import { posterCacheService } from './posterCacheService';
 
 interface StreamSession {
   sourceId: string;
@@ -158,6 +159,17 @@ class WebDavProxyService {
     return this.createPlayableProxyUrl(sourceId, rawUrl);
   }
 
+  /**
+   * 将远程 TMDB 海报/剧照地址包装为本地磁盘缓存代理地址，断网/关代理也能秒加载
+   */
+  toCachedPosterUrl(remoteUrl?: string): string | undefined {
+    if (!remoteUrl) return undefined;
+    if (!/^https?:\/\//i.test(remoteUrl)) return remoteUrl;
+    if (remoteUrl.startsWith('http://127.0.0.1:')) return remoteUrl;
+    if (this.port <= 0) return remoteUrl;
+    return `http://127.0.0.1:${this.port}/poster?url=${encodeURIComponent(remoteUrl)}`;
+  }
+
   private async resolveTargetUrl(
     rawUrl: string,
     source?: SourceConfig,
@@ -271,6 +283,12 @@ class WebDavProxyService {
     }
 
     const reqUrl = req.url || '';
+
+    // 0. TMDB 海报与剧照本地磁盘缓存端点
+    if (reqUrl.startsWith('/poster?')) {
+      await posterCacheService.handleHttpRequest(req, res);
+      return;
+    }
 
     // 1. FFmpeg 无损视频直通 + AAC 实时有声转码路由（支持 start 秒拖动与 audio 音轨切换）
     const transcodeMatch = reqUrl.match(/^\/transcode\/([a-f0-9]+)/i);

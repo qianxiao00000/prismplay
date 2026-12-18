@@ -13,7 +13,6 @@ import { Detail } from '@/pages/Detail';
 import { Player } from '@/pages/Player';
 import { Library } from '@/pages/Library';
 import { Settings } from '@/pages/Settings';
-import { WebBrowser } from '@/pages/WebBrowser';
 import { FileBrowser } from '@/pages/FileBrowser';
 
 const AppShell: React.FC = () => {
@@ -74,7 +73,7 @@ const AppShell: React.FC = () => {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col bg-[#121214] text-zinc-100 overflow-hidden relative"
+      className="h-screen w-screen flex flex-col bg-[#0C0D11] text-zinc-100 overflow-hidden relative"
       onDragOver={(e) => {
         e.preventDefault();
         if (!draggingOver) setDraggingOver(true);
@@ -98,7 +97,6 @@ const AppShell: React.FC = () => {
             <Route path="/favorites" element={<Library mode="favorites" />} />
             <Route path="/history" element={<Library mode="history" />} />
             <Route path="/files" element={<FileBrowser />} />
-            <Route path="/web" element={<WebBrowser />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

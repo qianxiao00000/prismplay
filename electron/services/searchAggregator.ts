@@ -87,11 +87,8 @@ export async function aggregateSearch(
   const settled = await runWithConcurrency(activeSources, 5, async (source) => {
     try {
       const rawItems = await sourceManager.searchSource(source, keyword.trim(), 4000);
-      // 对 M3U / WebDAV 或未配置搜索模板的自定义源执行简繁模糊过滤
-      const needsLocalFilter =
-        source.type === 'm3u' ||
-        source.type === 'webdav' ||
-        (source.type === 'custom_web' && !source.searchUrlTemplate?.trim());
+      // 对 M3U / WebDAV 执行简繁模糊过滤
+      const needsLocalFilter = source.type === 'm3u' || source.type === 'webdav';
       const filtered = needsLocalFilter
         ? rawItems.filter((item) => normalizeTitleKey(item.title).includes(simpKeyword))
         : rawItems;

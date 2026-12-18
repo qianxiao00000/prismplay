@@ -1,16 +1,6 @@
-export type SourceType = 'json_api' | 'm3u' | 'webdav' | 'custom_web';
+export type SourceType = 'webdav' | 'json_api' | 'm3u';
 
-export type SourceRole = 'main' | 'search_only' | 'webview_only';
-
-export interface CustomParseRules {
-  mode?: 'auto' | 'css' | 'json';
-  listSelector?: string;
-  titleSelector?: string;
-  coverSelector?: string;
-  linkSelector?: string;
-  nextPageSelector?: string;
-  mediaUrlField?: string;
-}
+export type SourceRole = 'main' | 'search_only';
 
 export interface SourceConfig {
   id: string;
@@ -20,8 +10,6 @@ export interface SourceConfig {
   enabled: boolean;
   role?: SourceRole;
   scanRoots?: string[];
-  searchUrlTemplate?: string;
-  parseRules?: CustomParseRules;
   username?: string;
   password?: string;
   headers?: Record<string, string>;
@@ -36,13 +24,6 @@ export interface SourceHealthCheckItem {
   latencyMs: number;
   status?: number;
   message: string;
-}
-
-export interface CustomDetailParseResult {
-  item: AggregatedMediaItem | null;
-  detailUrl: string;
-  fallbackToWebView: boolean;
-  message?: string;
 }
 
 export interface ExternalSubtitleTrack {
@@ -124,6 +105,7 @@ export interface HistoryItem {
   mediaKey: string;
   title: string;
   poster?: string;
+  backdropUrl?: string;
   sourceId: string;
   sourceName: string;
   vodId: string;
@@ -164,12 +146,15 @@ export interface MediaPreference {
   subtitleOffsetSec: number;
   subtitleFontSize: number;
   subtitleBottomPx: number;
+  subtitleColor?: string;
+  subtitleBgOpacity?: number;
   aspectRatio: '16:9' | '21:9' | 'default' | 'fill';
   brightness: number;
   contrast: number;
   saturate: number;
   preferredRouteId?: string;
   preferredAudioTrack?: string;
+  preferredAudioIndex?: number;
   preferredSubtitleName?: string;
 }
 
@@ -179,6 +164,7 @@ export interface AppSettings {
   tmdbApiBaseUrl: string;
   tmdbImageBaseUrl: string;
   proxyUrl: string;
+  githubProxyUrl: string;
   alistExePath: string;
   alistAutoStart: boolean;
   externalPlayerPath: string;
@@ -349,6 +335,10 @@ export interface UpdateStatePayload {
   version?: string;
   releaseNotes?: string;
   percent?: number;
+  speedBps?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  installerPath?: string;
   message?: string;
   downloadUrl?: string;
 }
@@ -389,6 +379,7 @@ export interface ActivePlaybackSession {
   mediaKey: string;
   title: string;
   poster?: string;
+  backdropUrl?: string;
   sourceId: string;
   sourceName: string;
   vodId: string;

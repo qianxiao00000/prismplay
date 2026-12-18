@@ -8,10 +8,6 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
-import {
-  batchCheckSourcesHealth,
-  parseCustomDetailPage,
-} from '../services/customSourceParser';
 import { aggregateSearch, fetchHomeCatalog } from '../services/searchAggregator';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import {
@@ -200,18 +196,13 @@ export function registerIpcHandlers(controls: MainWindowControls) {
         id: s.id || `src_${Date.now()}_${idx}`,
         name: s.name!.trim(),
         type:
-          s.type === 'm3u' || s.type === 'webdav' || s.type === 'custom_web'
+          s.type === 'm3u' || s.type === 'webdav'
             ? s.type
             : 'json_api',
         url: s.url!.trim(),
         enabled: s.enabled !== false,
-        role:
-          s.role === 'search_only' || s.role === 'webview_only'
-            ? s.role
-            : 'main',
+        role: s.role === 'search_only' ? 'search_only' : 'main',
         scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots : undefined,
-        searchUrlTemplate: s.searchUrlTemplate?.trim() || undefined,
-        parseRules: s.parseRules,
         username: s.username,
         password: s.password,
         headers: s.headers,
@@ -251,18 +242,20 @@ export function registerIpcHandlers(controls: MainWindowControls) {
 
   ipcMain.handle('sources:batchCheck', async (_e, sources?: SourceConfig[]) => {
     const list = Array.isArray(sources) ? sources : storeService.getSources();
-    return batchCheckSourcesHealth(list);
-  });
-
-  ipcMain.handle('sources:parseCustomDetail', async (_e, sourceId: string, detailUrl: string) => {
-    const source = storeService.getSources().find((s) => s.id === sourceId) || {
-      id: sourceId || 'custom_temp',
-      name: '自定义网页',
-      type: 'custom_web' as const,
-      url: detailUrl,
-      enabled: true,
-    };
-    return parseCustomDetailPage(source, detailUrl);
+    const results = await Promise.all(
+      list.map(async (s) => {
+        const res = await sourceManager.testSource(s);
+        return {
+          id: s.id,
+          name: s.name,
+          url: s.url,
+          ok: res.ok,
+          latencyMs: res.latencyMs,
+          message: res.message,
+        };
+      })
+    );
+    return results;
   });
 
   ipcMain.handle('sources:preloadSegment', async (_e, url: string) => {
@@ -293,11 +286,39 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     }
   );
 
-  // ---- 本地媒体库（WebDAV 递归扫描 + TMDB 海报墙）----
-  ipcMain.handle('library:getItems', () => libraryStoreService.getAllItemsWithEpisodes());
-  ipcMain.handle('library:getItem', (_e, itemId: string) =>
-    libraryStoreService.getItemById(itemId)
-  );
+  // ---- 本地媒体库（WebDAV 递归扫描 + TMDB 海报墙 + 海报本地磁盘缓存）----
+  const wrapLibraryItemPosters = <
+    T extends {
+      posterUrl?: string;
+      backdropUrl?: string;
+      cast?: Array<{ name: string; character: string; profilePath?: string }>;
+      episodes?: Array<{ stillUrl?: string }>;
+    }
+  >(
+    item: T
+  ): T => ({
+    ...item,
+    posterUrl: webdavProxyService.toCachedPosterUrl(item.posterUrl),
+    backdropUrl: webdavProxyService.toCachedPosterUrl(item.backdropUrl),
+    cast: item.cast?.map((c) => ({
+      ...c,
+      profilePath: webdavProxyService.toCachedPosterUrl(c.profilePath),
+    })),
+    episodes: item.episodes?.map((ep) => ({
+      ...ep,
+      stillUrl: webdavProxyService.toCachedPosterUrl(ep.stillUrl),
+    })),
+  });
+
+  ipcMain.handle('library:getItems', async () => {
+    await webdavProxyService.ensureStarted();
+    return libraryStoreService.getAllItemsWithEpisodes().map(wrapLibraryItemPosters);
+  });
+  ipcMain.handle('library:getItem', async (_e, itemId: string) => {
+    await webdavProxyService.ensureStarted();
+    const item = libraryStoreService.getItemById(itemId);
+    return item ? wrapLibraryItemPosters(item) : null;
+  });
   ipcMain.handle(
     'library:scan',
     async (_e, options?: { sourceId?: string; forceFull?: boolean }) => {
@@ -447,6 +468,7 @@ export function registerIpcHandlers(controls: MainWindowControls) {
 
   // ---- App 内自动更新 ----
   ipcMain.handle('updater:check', () => updaterService.checkForUpdates(false));
+  ipcMain.handle('updater:download', () => updaterService.downloadUpdate());
   ipcMain.handle('updater:getState', () => updaterService.getState());
   ipcMain.handle('updater:openReleases', (_e, url?: string) =>
     updaterService.openReleasesPage(url)

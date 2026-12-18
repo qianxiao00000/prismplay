@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   ActivePlaybackSession,
   AggregatedMediaItem,
+  AlistRuntimeStatus,
   AppSettings,
   FavoriteItem,
   HistoryItem,
@@ -31,6 +32,8 @@ interface AppContextValue {
   settings: AppSettings;
   libraryItems: LibraryItemWithEpisodes[];
   scanProgress: LibraryScanProgress | null;
+  alistStatus: AlistRuntimeStatus | null;
+  refreshAlistStatus: () => Promise<void>;
   selectedSourceIds: string[];
   setSelectedSourceIds: React.Dispatch<React.SetStateAction<string[]>>;
   isMaximized: boolean;
@@ -71,6 +74,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
   proxyUrl: '',
+  githubProxyUrl: '',
   alistExePath: '',
   alistAutoStart: true,
   externalPlayerPath: '',
@@ -142,7 +146,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const navigate = useNavigate();
 
   const [ready, setReady] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('1.4.0');
   const [dataDir, setDataDir] = useState('');
   const [sources, setSources] = useState<SourceConfig[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
@@ -151,6 +155,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [libraryItems, setLibraryItems] = useState<LibraryItemWithEpisodes[]>([]);
   const [scanProgress, setScanProgress] = useState<LibraryScanProgress | null>(null);
+  const [alistStatus, setAlistStatus] = useState<AlistRuntimeStatus | null>(null);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMiniMode, setIsMiniMode] = useState(false);
@@ -175,13 +180,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLibraryItems(items || []);
   }, []);
 
+  const refreshAlistStatus = useCallback(async () => {
+    if (!window.prismApi) return;
+    const st = await window.prismApi.alist.getStatus();
+    setAlistStatus(st);
+  }, []);
+
   const refreshStore = useCallback(async () => {
     const api = window.prismApi;
     if (!api) {
       setReady(true);
       return;
     }
-    const [all, ver, dir, isMax, mini, upd, libItems] = await Promise.all([
+    const [all, ver, dir, isMax, mini, upd, libItems, alistSt] = await Promise.all([
       api.store.getAll(),
       api.app.getVersion(),
       api.app.getDataDir(),
@@ -189,6 +200,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       api.window.getMiniMode(),
       api.updater.getState(),
       api.library.getItems(),
+      api.alist.getStatus(),
     ]);
     setSources(all.sources || []);
     setHistory(all.history || []);
@@ -201,6 +213,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsMiniMode(mini);
     setUpdateState(upd);
     setLibraryItems(libItems || []);
+    setAlistStatus(alistSt);
     setReady(true);
   }, []);
 
@@ -223,12 +236,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         void refreshLibrary();
       }
     });
+    const unsubAlist = api.alist.onStatus((st) => setAlistStatus(st));
 
     return () => {
       unsubMax();
       unsubMini();
       unsubUpdater();
       unsubScan();
+      unsubAlist();
     };
   }, [refreshStore, refreshLibrary]);
 
@@ -434,6 +449,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         settings,
         libraryItems,
         scanProgress,
+        alistStatus,
+        refreshAlistStatus,
         selectedSourceIds,
         setSelectedSourceIds,
         isMaximized,

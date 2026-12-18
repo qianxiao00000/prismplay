@@ -10,9 +10,10 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #121214;
-    color: #f4f4f5;
+    background-color: #0c0d11;
+    color: #f4f4f6;
     user-select: none;
+    -webkit-font-smoothing: antialiased;
   }
 }
 
@@ -25,26 +26,51 @@
   -webkit-app-region: no-drag;
 }
 
-/* 深色毛玻璃面板 */
+/* 影院深曜石毛玻璃面板 */
 .glass-panel {
-  background: rgba(24, 24, 28, 0.72);
-  backdrop-filter: blur(22px) saturate(135%);
-  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  background: rgba(18, 20, 26, 0.82);
+  backdrop-filter: blur(26px) saturate(145%);
+  -webkit-backdrop-filter: blur(26px) saturate(145%);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .glass-surface {
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(22, 24, 31, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.cinema-card {
+  background: #14161d;
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  box-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.75);
+}
+
+/* 隐藏横向滚动条但保持可滚动 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* 灰色微闪骨架屏 */
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 .skeleton-shimmer {
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.04) 25%,
-    rgba(255, 255, 255, 0.09) 50%,
-    rgba(255, 255, 255, 0.04) 75%
+    rgba(255, 255, 255, 0.03) 25%,
+    rgba(255, 255, 255, 0.08) 50%,
+    rgba(255, 255, 255, 0.03) 75%
   );
   background-size: 200% 100%;
   animation: shimmer 1.8s ease-in-out infinite;
@@ -61,12 +87,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.13);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.26);
 }
 
 /* 播放页全屏无光标防出戏 */
@@ -75,12 +101,12 @@
   cursor: none !important;
 }
 
-/* Artplayer 暗色微调 */
+/* Artplayer 暗色影院微调 */
 .art-video-player {
   background: #000 !important;
   font-family: inherit !important;
 }
 
 .art-video-player .art-bottom {
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.82), transparent) !important;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88), transparent) !important;
 }

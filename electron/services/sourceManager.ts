@@ -1,9 +1,4 @@
 import { EpisodeItem, RouteItem, SourceConfig } from './storeService';
-import {
-  buildCustomSearchUrl,
-  parseCustomDetailPage,
-  parseCustomListPage,
-} from './customSourceParser';
 import { listWebDavDirectory } from './webdavScanner';
 
 export interface MediaCatalogItem {
@@ -354,10 +349,6 @@ async function fetchWebDavItems(source: SourceConfig, timeoutMs = 15000): Promis
 
 class SourceManager {
   async fetchLatest(source: SourceConfig, page = 1, timeoutMs = 6000): Promise<MediaCatalogItem[]> {
-    if (source.type === 'custom_web') {
-      return parseCustomListPage(source, source.url, timeoutMs);
-    }
-
     if (source.type === 'm3u') {
       const res = await fetchWithTimeout(source.url, { headers: source.headers }, timeoutMs);
       if (!res.ok) throw new Error(`M3U 请求失败 (${res.status})`);
@@ -387,11 +378,6 @@ class SourceManager {
     keyword: string,
     timeoutMs = 4000
   ): Promise<MediaCatalogItem[]> {
-    if (source.type === 'custom_web') {
-      const searchUrl = buildCustomSearchUrl(source, keyword, 1) || source.url;
-      return parseCustomListPage(source, searchUrl, timeoutMs);
-    }
-
     if (source.type === 'm3u') {
       const res = await fetchWithTimeout(source.url, { headers: source.headers }, timeoutMs);
       if (!res.ok) throw new Error(`M3U 搜索失败 (${res.status})`);
@@ -420,12 +406,6 @@ class SourceManager {
     vodId: string,
     timeoutMs = 6000
   ): Promise<MediaCatalogItem | null> {
-    if (source.type === 'custom_web') {
-      const targetUrl = /^https?:\/\//i.test(vodId) ? vodId : source.url;
-      const parsed = await parseCustomDetailPage(source, targetUrl, timeoutMs);
-      return parsed.item;
-    }
-
     if (source.type !== 'json_api') return null;
     const url = buildApiUrl(source.url, { ac: 'detail', ids: vodId });
     const res = await fetchWithTimeout(url, { headers: source.headers }, timeoutMs);

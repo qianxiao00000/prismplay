@@ -4,7 +4,6 @@ import {
   AlistRuntimeStatus,
   AppSettings,
   CachedMediaItem,
-  CustomDetailParseResult,
   DetectedProxyItem,
   DlnaDeviceInfo,
   FavoriteItem,
@@ -79,10 +78,6 @@ export interface PrismApi {
       source: SourceConfig
     ) => Promise<{ ok: boolean; latencyMs: number; count: number; message: string }>;
     batchCheck: (sources?: SourceConfig[]) => Promise<SourceHealthCheckItem[]>;
-    parseCustomDetail: (
-      sourceId: string,
-      detailUrl: string
-    ) => Promise<CustomDetailParseResult>;
     preloadSegment: (url: string) => Promise<{ ok: boolean }>;
   };
   speed: {
@@ -189,6 +184,7 @@ export interface PrismApi {
     start: (exePath?: string) => Promise<AlistRuntimeStatus>;
     stop: () => Promise<AlistRuntimeStatus>;
     pickExe: () => Promise<string | null>;
+    onStatus: (cb: (status: AlistRuntimeStatus) => void) => () => void;
   };
   proxy: {
     detect: () => Promise<DetectedProxyItem[]>;
@@ -209,6 +205,7 @@ export interface PrismApi {
   };
   updater: {
     check: () => Promise<UpdateStatePayload>;
+    download: () => Promise<UpdateStatePayload>;
     getState: () => Promise<UpdateStatePayload>;
     openReleases: (url?: string) => Promise<void>;
     quitAndInstall: () => Promise<void>;
@@ -219,21 +216,6 @@ export interface PrismApi {
 declare global {
   interface Window {
     prismApi?: PrismApi;
-  }
-
-  // Electron <webview> 标签 JSX 类型声明
-  namespace JSX {
-    interface IntrinsicElements {
-      webview: React.DetailedHTMLProps<
-        React.HTMLAttributes<HTMLElement> & {
-          src?: string;
-          partition?: string;
-          allowpopups?: boolean;
-          useragent?: string;
-        },
-        HTMLElement
-      >;
-    }
   }
 }
 

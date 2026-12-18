@@ -76,8 +76,6 @@ const prismApi = {
       ipcRenderer.invoke('sources:fetchDetail', sourceId, vodId),
     test: (source: unknown) => ipcRenderer.invoke('sources:test', source),
     batchCheck: (sources?: unknown[]) => ipcRenderer.invoke('sources:batchCheck', sources),
-    parseCustomDetail: (sourceId: string, detailUrl: string) =>
-      ipcRenderer.invoke('sources:parseCustomDetail', sourceId, detailUrl),
     preloadSegment: (url: string) => ipcRenderer.invoke('sources:preloadSegment', url),
   },
 
@@ -171,6 +169,11 @@ const prismApi = {
     start: (exePath?: string) => ipcRenderer.invoke('alist:start', exePath),
     stop: () => ipcRenderer.invoke('alist:stop'),
     pickExe: () => ipcRenderer.invoke('alist:pickExe') as Promise<string | null>,
+    onStatus: (cb: (status: unknown) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, status: unknown) => cb(status);
+      ipcRenderer.on('alist:status', listener);
+      return () => ipcRenderer.removeListener('alist:status', listener);
+    },
   },
 
   // 外部播放器（PotPlayer / MPV / VLC）
@@ -207,6 +210,7 @@ const prismApi = {
   // 自动更新
   updater: {
     check: () => ipcRenderer.invoke('updater:check'),
+    download: () => ipcRenderer.invoke('updater:download'),
     getState: () => ipcRenderer.invoke('updater:getState'),
     openReleases: (url?: string) => ipcRenderer.invoke('updater:openReleases', url),
     quitAndInstall: () => ipcRenderer.invoke('updater:quitAndInstall'),

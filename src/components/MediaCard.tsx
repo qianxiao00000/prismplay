@@ -8,49 +8,54 @@ export const ContinueWatchCard: React.FC<{
   onResume: (item: HistoryItem) => void;
 }> = ({ item, onResume }) => {
   const pct =
-    item.duration > 0 ? Math.min(100, Math.max(2, Math.round((item.currentTime / item.duration) * 100))) : 5;
+    item.duration > 0
+      ? Math.min(100, Math.max(2, Math.round((item.currentTime / item.duration) * 100)))
+      : 5;
   const epLabel = item.episodeNumber
     ? `第 ${item.episodeNumber} 集`
     : item.episodeTitle || '正片';
+  const thumb = item.backdropUrl || item.poster;
 
   return (
     <button
       onClick={() => onResume(item)}
-      className="group w-64 shrink-0 rounded-xl overflow-hidden glass-surface hover:border-sky-400/40 text-left transition-all hover:-translate-y-0.5"
+      className="group w-72 shrink-0 rounded-2xl overflow-hidden cinema-card hover:border-sky-400/40 text-left transition-all duration-200 hover:-translate-y-0.5"
     >
-      <div className="relative h-36 bg-zinc-900 overflow-hidden">
-        {item.poster ? (
+      <div className="relative aspect-video bg-zinc-900 overflow-hidden">
+        {thumb ? (
           <img
-            src={item.poster}
+            src={thumb}
             alt={item.title}
             loading="lazy"
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-zinc-800 to-zinc-900">
+          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-zinc-800 to-zinc-950">
             <Film className="w-8 h-8 text-zinc-600" />
           </div>
         )}
 
-        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0C0D11] via-[#0C0D11]/25 to-transparent" />
 
-        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-          <div className="w-11 h-11 rounded-full bg-sky-500/90 text-white flex items-center justify-center shadow-glow">
-            <Play className="w-5 h-5 fill-white ml-0.5" />
+        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+          <div className="w-11 h-11 rounded-full bg-white/95 text-zinc-950 flex items-center justify-center shadow-2xl scale-95 group-hover:scale-100 transition-transform">
+            <Play className="w-5 h-5 fill-zinc-950 ml-0.5" />
           </div>
         </div>
 
-        <div className="absolute bottom-2.5 left-3 right-3">
-          <div className="text-xs font-semibold text-white truncate">{item.title}</div>
-          <div className="text-[11px] text-zinc-300 mt-0.5 truncate">
+        <div className="absolute bottom-3 left-3.5 right-3.5">
+          <div className="text-[13px] font-semibold text-white truncate drop-shadow">
+            {item.title}
+          </div>
+          <div className="text-[11px] text-zinc-300/90 mt-0.5 truncate tabular-nums">
             {epLabel} · {formatRemainingMinutes(item.currentTime, item.duration)}
           </div>
         </div>
 
-        {/* 底部播放进度条 */}
+        {/* 底部发光进度条 */}
         <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/15">
           <div
-            className="h-full bg-gradient-to-r from-sky-400 to-cyan-300"
+            className="h-full bg-gradient-to-r from-sky-400 to-cyan-300 shadow-[0_0_8px_rgba(56,189,248,0.85)]"
             style={{ width: `${pct}%` }}
           />
         </div>
@@ -68,45 +73,32 @@ export const MediaPosterCard: React.FC<{
       onClick={() => onClick(media)}
       className="group flex flex-col text-left focus:outline-none"
     >
-      <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-zinc-900 border border-white/[0.07] group-hover:border-sky-400/50 transition-all group-hover:-translate-y-1 shadow-sm">
+      <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-sky-400/45 transition-all duration-200 group-hover:-translate-y-1">
         {media.poster ? (
           <img
             src={media.poster}
             alt={media.title}
             loading="lazy"
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500"
           />
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-zinc-800/80 to-zinc-900 text-zinc-600 p-3">
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-zinc-800/80 to-zinc-950 text-zinc-600 p-3">
             <Film className="w-7 h-7" />
-            <span className="text-[11px] text-center line-clamp-2 text-zinc-500">{media.title}</span>
+            <span className="text-[11px] text-center line-clamp-2 text-zinc-400">{media.title}</span>
           </div>
         )}
 
-        {/* 顶部角标：清晰度 / 多源数量 */}
-        <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
-          {media.quality && (
-            <span className="px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-md text-[10px] font-medium text-sky-300 border border-white/10">
-              {media.quality}
-            </span>
-          )}
-          {media.sourceNames.length > 1 && (
-            <span className="px-1.5 py-0.5 rounded bg-sky-500/80 text-[10px] font-medium text-white ml-auto">
-              {media.sourceNames.length} 源
-            </span>
-          )}
-        </div>
+        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-60 group-hover:opacity-90 transition-opacity" />
 
-        {/* 底部备注 */}
-        {media.remark && (
-          <div className="absolute bottom-0 left-0 right-0 px-2.5 py-1.5 bg-gradient-to-t from-black/90 to-transparent">
-            <span className="text-[11px] text-zinc-200 truncate block">{media.remark}</span>
-          </div>
+        {media.quality && (
+          <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-md text-[10px] font-medium text-sky-200 border border-white/10">
+            {media.quality}
+          </span>
         )}
       </div>
 
-      <div className="mt-2 px-0.5">
-        <div className="text-xs font-medium text-zinc-100 truncate group-hover:text-sky-300 transition-colors">
+      <div className="mt-2.5 px-0.5">
+        <div className="text-[13px] font-medium text-zinc-100 truncate group-hover:text-sky-300 transition-colors">
           {media.title}
         </div>
         <div className="text-[11px] text-zinc-500 truncate mt-0.5">

@@ -37,6 +37,7 @@ function probeLocalPort(port = 5244, timeoutMs = 1500): Promise<boolean> {
 }
 
 class AlistManagerService {
+  private win: BrowserWindow | null = null;
   private child: ChildProcess | null = null;
   private status: AlistRuntimeStatus = {
     state: 'stopped',
@@ -45,12 +46,33 @@ class AlistManagerService {
     message: '未配置本机 alist.exe 路径',
   };
 
+  init(win: BrowserWindow) {
+    this.win = win;
+  }
+
+  private setStatus(next: AlistRuntimeStatus): AlistRuntimeStatus {
+    this.status = next;
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.webContents.send('alist:status', next);
+    }
+    return next;
+  }
+
+  async waitUntilReady(timeoutMs = 5000): Promise<boolean> {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (await probeLocalPort(5244, 600)) return true;
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    return false;
+  }
+
   async getStatus(configuredPath?: string): Promise<AlistRuntimeStatus> {
     const exePath = configuredPath ?? this.status.exePath;
 
     if (this.child && !this.child.killed && this.child.exitCode === null) {
       const alive = await probeLocalPort(5244, 1200);
-      this.status = {
+      return this.setStatus({
         state: alive ? 'running' : 'starting',
         exePath,
         port: 5244,
@@ -58,28 +80,25 @@ class AlistManagerService {
         message: alive
           ? 'Alist 已由 PrismPlay 静默托管运行中（无黑框）'
           : '正在静默启动 Alist…',
-      };
-      return this.status;
+      });
     }
 
     const externalAlive = await probeLocalPort(5244, 1200);
     if (externalAlive) {
-      this.status = {
+      return this.setStatus({
         state: 'external',
         exePath,
         port: 5244,
         message: '检测到本机 5244 端口已有外部 Alist 正在运行，可直接复用',
-      };
-      return this.status;
+      });
     }
 
-    this.status = {
+    return this.setStatus({
       state: 'stopped',
       exePath,
       port: 5244,
       message: exePath ? 'Alist 未运行' : '尚未选择本机 alist.exe',
-    };
-    return this.status;
+    });
   }
 
   async start(exePath: string): Promise<AlistRuntimeStatus> {
@@ -161,14 +180,13 @@ class AlistManagerService {
         if (!this.child || this.child.exitCode !== null) break;
         const ok = await probeLocalPort(5244, 600);
         if (ok) {
-          this.status = {
+          return this.setStatus({
             state: 'running',
             exePath: trimmed,
             port: 5244,
             pid: child.pid,
             message: 'Alist 已在后台静默启动成功（127.0.0.1:5244）',
-          };
-          return this.status;
+          });
         }
         await new Promise((r) => setTimeout(r, 450));
       }

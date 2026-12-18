@@ -1,32 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ChevronLeft,
+  ChevronRight,
   Clock,
-  Compass,
   Edit3,
   Film,
   FolderOpen,
-  Globe,
-  HardDrive,
+  Info,
   Loader2,
+  Play,
   RefreshCw,
   SearchCheck,
   Sparkles,
   Star,
   Trash2,
 } from 'lucide-react';
-import { useApp } from '@/context/AppContext';
-import {
-  AggregatedMediaItem,
-  HistoryItem,
-  LibraryItemWithEpisodes,
-} from '@/types/media';
+import { libraryItemToMedia, useApp } from '@/context/AppContext';
+import { HistoryItem, LibraryItemWithEpisodes } from '@/types/media';
 import { EmptyOnboarding } from '@/components/EmptyOnboarding';
-import { ContinueWatchCard, MediaPosterCard } from '@/components/MediaCard';
-import { SkeletonGrid } from '@/components/SkeletonGrid';
+import { ContinueWatchCard } from '@/components/MediaCard';
 import { TmdbMatchModal } from '@/components/TmdbMatchModal';
 
-type MediaTypeFilter = 'all' | 'movie' | 'tv';
+type MediaTypeFilter = 'all' | 'movie' | 'tv' | 'unmatched';
 type SortMode = 'addedAt' | 'rating' | 'year';
 
 export const Home: React.FC = () => {
@@ -38,16 +34,15 @@ export const Home: React.FC = () => {
     scanProgress,
     startLibraryScan,
     refreshLibrary,
-    openDetail,
     openLibraryDetail,
     openPlayer,
     showToast,
   } = useApp();
 
-  // 影院海报墙筛选与排序
   const [typeFilter, setTypeFilter] = useState<MediaTypeFilter>('all');
   const [genreFilter, setGenreFilter] = useState<string>('全部');
   const [sortMode, setSortMode] = useState<SortMode>('addedAt');
+  const [heroIdx, setHeroIdx] = useState(0);
   const [rematchTarget, setRematchTarget] = useState<LibraryItemWithEpisodes | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -63,39 +58,41 @@ export const Home: React.FC = () => {
     return () => window.removeEventListener('click', close);
   }, []);
 
-  // 原有标准 JSON/M3U 聚合片库
-  const [catalog, setCatalog] = useState<AggregatedMediaItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [failedCount, setFailedCount] = useState(0);
-
-  const enabledSources = sources.filter((s) => s.enabled);
-  const webdavSources = enabledSources.filter((s) => s.type === 'webdav');
-  const nonWebdavCatalogSources = enabledSources.filter(
-    (s) => s.type !== 'webdav' && s.role !== 'search_only' && s.role !== 'webview_only'
-  );
-  const customMainSources = enabledSources.filter(
-    (s) => s.type === 'custom_web' && s.role !== 'search_only'
+  const webdavSources = useMemo(
+    () => sources.filter((s) => s.enabled && s.type === 'webdav'),
+    [sources]
   );
 
-  const loadCatalog = async () => {
-    if (nonWebdavCatalogSources.length === 0 || !window.prismApi) {
-      setCatalog([]);
-      setFailedCount(0);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await window.prismApi.sources.fetchHome();
-      setCatalog(res.items || []);
-      setFailedCount(res.failedCount || 0);
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Hero 影院精选轮播列表（优先有横版剧照的高分或最新入库影片）
+  const heroItems = useMemo(() => {
+    const withArt = libraryItems.filter((i) => i.backdropUrl || i.posterUrl);
+    const sorted = [...withArt].sort((a, b) => {
+      const aHasBackdrop = a.backdropUrl ? 1 : 0;
+      const bHasBackdrop = b.backdropUrl ? 1 : 0;
+      if (aHasBackdrop !== bHasBackdrop) return bHasBackdrop - aHasBackdrop;
+      return (b.rating || 0) - (a.rating || 0) || (b.addedAt || 0) - (a.addedAt || 0);
+    });
+    return sorted.slice(0, 5);
+  }, [libraryItems]);
 
   useEffect(() => {
-    void loadCatalog();
-  }, [nonWebdavCatalogSources.length]);
+    if (heroIdx >= heroItems.length && heroItems.length > 0) {
+      setHeroIdx(0);
+    }
+  }, [heroIdx, heroItems.length]);
+
+  useEffect(() => {
+    if (heroItems.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setHeroIdx((prev) => (prev + 1) % heroItems.length);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [heroItems.length]);
+
+  const unmatchedCount = useMemo(
+    () => libraryItems.filter((i) => !i.matched || !i.posterUrl).length,
+    [libraryItems]
+  );
 
   const allGenres = useMemo(() => {
     const set = new Set<string>(['全部']);
@@ -104,28 +101,50 @@ export const Home: React.FC = () => {
         if (g) set.add(g);
       });
     });
-    return Array.from(set).slice(0, 14);
+    return Array.from(set).slice(0, 16);
   }, [libraryItems]);
 
   const filteredLibraryItems = useMemo(() => {
     const list = libraryItems.filter((item) => {
-      if (typeFilter !== 'all' && item.mediaType !== typeFilter) return false;
+      if (typeFilter === 'unmatched') {
+        if (item.matched && item.posterUrl) return false;
+      } else if (typeFilter !== 'all' && item.mediaType !== typeFilter) {
+        return false;
+      }
       if (genreFilter !== '全部' && !(item.genres || []).includes(genreFilter)) return false;
       return true;
     });
 
     return [...list].sort((a, b) => {
-      if (sortMode === 'rating') {
-        return (b.rating || 0) - (a.rating || 0);
-      }
-      if (sortMode === 'year') {
-        return Number(b.year || 0) - Number(a.year || 0);
-      }
+      if (sortMode === 'rating') return (b.rating || 0) - (a.rating || 0);
+      if (sortMode === 'year') return Number(b.year || 0) - Number(a.year || 0);
       return (b.addedAt || 0) - (a.addedAt || 0);
     });
   }, [libraryItems, typeFilter, genreFilter, sortMode]);
 
+  const handlePlayHero = (item: LibraryItemWithEpisodes) => {
+    const media = libraryItemToMedia(item);
+    const hist = history.find((h) => h.mediaKey === media.mediaKey);
+    openPlayer({
+      mediaKey: media.mediaKey,
+      title: media.title,
+      poster: media.poster,
+      backdropUrl: media.backdropUrl,
+      sourceId: media.sourceId,
+      sourceName: media.sourceName,
+      vodId: media.vodId,
+      routes: media.routes,
+      routeIndex: 0,
+      episodeIndex: hist?.episodeIndex ?? 0,
+      resumeTime: hist?.currentTime ?? 0,
+      type: media.type,
+      year: media.year,
+      remark: media.remark,
+    });
+  };
+
   const handleResumeHistory = (item: HistoryItem) => {
+    const libMatch = libraryItems.find((l) => l.id === item.mediaKey);
     const routes =
       item.routes && item.routes.length > 0
         ? item.routes
@@ -159,7 +178,8 @@ export const Home: React.FC = () => {
     openPlayer({
       mediaKey: item.mediaKey,
       title: item.title,
-      poster: item.poster,
+      poster: libMatch?.posterUrl || item.poster,
+      backdropUrl: libMatch?.backdropUrl || item.backdropUrl,
       sourceId: item.sourceId,
       sourceName: item.sourceName,
       vodId: item.vodId,
@@ -175,356 +195,405 @@ export const Home: React.FC = () => {
     });
   };
 
+  // 为继续观看卡片补全最新的本地缓存横版剧照
+  const enrichedHistory = useMemo(() => {
+    const map = new Map(libraryItems.map((i) => [i.id, i]));
+    return history.slice(0, 12).map((h) => {
+      const lib = map.get(h.mediaKey);
+      if (!lib) return h;
+      return {
+        ...h,
+        poster: lib.posterUrl || h.poster,
+        backdropUrl: lib.backdropUrl || h.backdropUrl,
+      };
+    });
+  }, [history, libraryItems]);
+
+  const activeHero = heroItems[heroIdx] || null;
+  const isEmptyApp = webdavSources.length === 0 && libraryItems.length === 0;
+
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-5 space-y-7">
-      {/* 1. 顶部固定：「继续观看」横向续播进度墙 */}
-      <section>
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-sky-400" />
-            <h2 className="text-sm font-semibold text-zinc-100">继续观看</h2>
-          </div>
-          {history.length > 0 && (
-            <span className="text-xs text-zinc-500">点击卡片直接断点续播</span>
-          )}
+    <div className="flex-1 overflow-y-auto bg-[#0C0D11]">
+      {isEmptyApp ? (
+        <div className="px-6 py-6">
+          <EmptyOnboarding />
         </div>
-
-        {history.length > 0 ? (
-          <div className="flex gap-3.5 overflow-x-auto pb-2">
-            {history.slice(0, 12).map((item) => (
-              <ContinueWatchCard
-                key={item.mediaKey}
-                item={item}
-                onResume={handleResumeHistory}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="h-24 rounded-xl glass-surface flex items-center justify-center text-xs text-zinc-500">
-            暂无播放进度记录，开始观影后将自动在此展示续播卡片
-          </div>
-        )}
-      </section>
-
-      {/* 未添加任何片源时展示空状态引导 */}
-      {enabledSources.length === 0 && libraryItems.length === 0 ? (
-        <EmptyOnboarding />
       ) : (
-        <div className="space-y-8">
-          {/* 2. 个人云盘 / Alist (WebDAV) + TMDB 影院海报墙 */}
-          {(webdavSources.length > 0 || libraryItems.length > 0) && (
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <Sparkles className="w-4 h-4 text-sky-400" />
-                  <h2 className="text-base font-semibold text-zinc-100">
-                    影院海报墙（{filteredLibraryItems.length}）
-                  </h2>
-                  <span className="text-[11px] text-zinc-500 hidden sm:inline">
-                    右键任意海报可手动重匹配 TMDB
+        <div className="pb-12">
+          {/* 1. 影院级 Hero 精选大图横幅 */}
+          {activeHero && (
+            <section className="relative w-full h-[340px] lg:h-[380px] overflow-hidden select-none">
+              <img
+                key={activeHero.id}
+                src={activeHero.backdropUrl || activeHero.posterUrl}
+                alt={activeHero.title}
+                className="w-full h-full object-cover object-center scale-[1.01] transition-opacity duration-700"
+              />
+              {/* 多层影院暗角渐变，无缝融入深曜石背景 */}
+              <div className="absolute inset-0 bg-gradient-to-r from-[#0C0D11] via-[#0C0D11]/72 to-transparent" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0C0D11] via-[#0C0D11]/25 to-transparent" />
+
+              <div className="absolute inset-0 flex flex-col justify-end px-7 pb-8 max-w-2xl">
+                <div className="flex flex-wrap items-center gap-2 mb-2.5">
+                  <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/35 text-[11px] font-medium text-sky-300">
+                    {activeHero.mediaType === 'tv' ? '精选剧集' : '精选电影'}
                   </span>
+                  {activeHero.rating && activeHero.rating > 0 ? (
+                    <span className="px-2 py-0.5 rounded-md bg-black/55 backdrop-blur-md border border-white/10 text-[11px] font-semibold text-amber-300 flex items-center gap-1 tabular-nums">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      {activeHero.rating.toFixed(1)}
+                    </span>
+                  ) : null}
+                  {activeHero.year && (
+                    <span className="text-xs text-zinc-300 tabular-nums">{activeHero.year}</span>
+                  )}
+                  {activeHero.specs.slice(0, 2).map((sp) => (
+                    <span
+                      key={sp}
+                      className="px-1.5 py-0.5 rounded bg-white/10 backdrop-blur-md text-[10px] font-medium text-zinc-200 border border-white/10"
+                    >
+                      {sp}
+                    </span>
+                  ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl lg:text-3xl font-bold text-white tracking-tight drop-shadow-md line-clamp-1">
+                  {activeHero.title}
+                </h1>
+
+                {activeHero.overview && (
+                  <p className="text-xs lg:text-[13px] text-zinc-300/90 mt-2 line-clamp-2 leading-relaxed max-w-xl">
+                    {activeHero.overview}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-3 mt-5">
                   <button
-                    onClick={() => navigate('/files')}
-                    className="h-8 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-200 flex items-center gap-1.5"
+                    onClick={() => handlePlayHero(activeHero)}
+                    className="h-10 px-5 rounded-full bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-semibold flex items-center gap-2 shadow-xl transition-all active:scale-95"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
-                    原始文件浏览
+                    <Play className="w-4 h-4 fill-zinc-950" />
+                    立即播放
                   </button>
-                  {libraryItems.some((i) => !i.matched || !i.posterUrl) && (
+                  <button
+                    onClick={() => openLibraryDetail(activeHero)}
+                    className="h-10 px-4 rounded-full bg-white/[0.1] hover:bg-white/[0.18] backdrop-blur-md border border-white/15 text-zinc-100 text-xs font-medium flex items-center gap-1.5 transition-all"
+                  >
+                    <Info className="w-4 h-4" />
+                    影片详情
+                  </button>
+                </div>
+              </div>
+
+              {/* 右下角轮播切换控制 */}
+              {heroItems.length > 1 && (
+                <div className="absolute right-7 bottom-8 flex items-center gap-2">
+                  <button
+                    onClick={() =>
+                      setHeroIdx((prev) => (prev - 1 + heroItems.length) % heroItems.length)
+                    }
+                    className="w-7 h-7 rounded-full bg-black/45 hover:bg-black/75 border border-white/10 text-zinc-200 flex items-center justify-center transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <div className="flex items-center gap-1.5 px-1">
+                    {heroItems.map((h, i) => (
+                      <button
+                        key={h.id}
+                        onClick={() => setHeroIdx(i)}
+                        className={`h-1.5 rounded-full transition-all ${
+                          i === heroIdx
+                            ? 'w-5 bg-white'
+                            : 'w-1.5 bg-white/30 hover:bg-white/60'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => setHeroIdx((prev) => (prev + 1) % heroItems.length)}
+                    className="w-7 h-7 rounded-full bg-black/45 hover:bg-black/75 border border-white/10 text-zinc-200 flex items-center justify-center transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          <div className="px-7 space-y-8 mt-4">
+            {/* 2. 继续观看（无记录时自动隐藏，不占空位） */}
+            {enrichedHistory.length > 0 && (
+              <section>
+                <div className="flex items-center justify-between mb-3.5">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-sky-400" />
+                    <h2 className="text-sm font-semibold text-zinc-100">继续观看</h2>
+                  </div>
+                  <button
+                    onClick={() => navigate('/history')}
+                    className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors"
+                  >
+                    全部记录
+                  </button>
+                </div>
+
+                <div className="flex gap-4 overflow-x-auto pb-2 no-scrollbar">
+                  {enrichedHistory.map((item) => (
+                    <ContinueWatchCard
+                      key={item.mediaKey}
+                      item={item}
+                      onResume={handleResumeHistory}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* 3. 吸顶精简筛选工具栏 + 影院海报墙 */}
+            <section className="space-y-4">
+              <div className="sticky top-0 z-20 -mx-7 px-7 py-3 bg-[#0C0D11]/88 backdrop-blur-xl border-b border-white/[0.05] flex flex-wrap items-center justify-between gap-3">
+                {/* 左侧：分类胶囊 + 横向滚动题材 */}
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06] shrink-0">
+                    {(
+                      [
+                        { id: 'all', label: `全部 ${libraryItems.length}` },
+                        { id: 'movie', label: '电影' },
+                        { id: 'tv', label: '剧集' },
+                        ...(unmatchedCount > 0
+                          ? [{ id: 'unmatched', label: `未匹配 ${unmatchedCount}` }]
+                          : []),
+                      ] as Array<{ id: MediaTypeFilter; label: string }>
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => setTypeFilter(t.id)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
+                          typeFilter === t.id
+                            ? 'bg-sky-500 text-white shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {allGenres.length > 1 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                      {allGenres.map((g) => (
+                        <button
+                          key={g}
+                          onClick={() => setGenreFilter(g)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] shrink-0 transition-colors border ${
+                            genreFilter === g
+                              ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                              : 'bg-white/[0.03] text-zinc-400 border-white/[0.06] hover:text-zinc-200 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 右侧：排序 + 操作按钮 */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <select
+                    value={sortMode}
+                    onChange={(e) => setSortMode(e.target.value as SortMode)}
+                    className="h-8 px-2.5 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-zinc-200 focus:outline-none focus:border-sky-400/50"
+                  >
+                    <option value="addedAt" className="bg-zinc-900">
+                      最近入库
+                    </option>
+                    <option value="rating" className="bg-zinc-900">
+                      评分最高
+                    </option>
+                    <option value="year" className="bg-zinc-900">
+                      上映年份
+                    </option>
+                  </select>
+
+                  {unmatchedCount > 0 && (
                     <button
                       onClick={async () => {
                         const res = await window.prismApi?.library.rescrapeUnmatched();
                         await refreshLibrary();
                         if (res?.message) {
-                          showToast(res.message, res.phase === 'error' ? 'warning' : 'success');
+                          showToast(
+                            res.message,
+                            res.phase === 'error' ? 'warning' : 'success'
+                          );
                         }
                       }}
                       disabled={scanProgress?.running}
-                      className="h-8 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-xs text-amber-200 flex items-center gap-1.5 disabled:opacity-50"
+                      className="h-8 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-xs text-amber-200 flex items-center gap-1.5 disabled:opacity-50 transition-colors"
                     >
                       <SearchCheck className="w-3.5 h-3.5" />
-                      补刮未匹配
+                      补刮 ({unmatchedCount})
                     </button>
                   )}
+
                   <button
                     onClick={() => void startLibraryScan()}
                     disabled={scanProgress?.running}
-                    className="h-8 px-3.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-xs text-sky-200 flex items-center gap-1.5 disabled:opacity-50"
+                    className="h-8 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs font-medium text-white flex items-center gap-1.5 disabled:opacity-50 transition-colors shadow-sm"
                   >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${scanProgress?.running ? 'animate-spin' : ''}`}
-                    />
-                    {scanProgress?.running ? '扫描刮削中…' : '增量扫描入库'}
+                    {scanProgress?.running ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    {scanProgress?.running ? '扫描中…' : '扫描更新'}
                   </button>
                 </div>
               </div>
 
-              {/* 实时后台扫描与 TMDB 刮削进度条 */}
+              {/* 实时扫描进度条 */}
               {scanProgress?.running && (
-                <div className="px-4 py-3 rounded-xl glass-panel border border-sky-400/30 flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
-                    <span className="text-zinc-200 truncate">{scanProgress.message}</span>
+                <div className="px-4 py-2.5 rounded-xl bg-sky-500/10 border border-sky-400/25 flex items-center justify-between gap-3 text-xs text-sky-200">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+                    <span className="truncate">{scanProgress.message}</span>
                   </div>
-                  <span className="text-sky-300 font-mono shrink-0">
-                    目录 {scanProgress.scannedDirs} · 视频 {scanProgress.discoveredVideos}
-                    {scanProgress.scrapeTotal > 0
-                      ? ` · 刮削 ${scanProgress.scrapedCount}/${scanProgress.scrapeTotal}`
-                      : ''}
+                  <span className="text-[11px] text-sky-300 shrink-0 tabular-nums">
+                    已发现 {scanProgress.discoveredVideos} 部 · 已刮削 {scanProgress.scrapedCount}/
+                    {scanProgress.scrapeTotal}
                   </span>
                 </div>
               )}
 
-              {/* 顶部分类过滤（全部 / 电影 / 剧集 / 题材标签）+ 排序（最近入库 / 评分最高 / 上映年份） */}
-              {libraryItems.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl glass-surface text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      { id: 'all', label: '全部' },
-                      { id: 'movie', label: '电影' },
-                      { id: 'tv', label: '剧集' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        onClick={() => setTypeFilter(opt.id as MediaTypeFilter)}
-                        className={`px-3 py-1 rounded-full transition-colors ${
-                          typeFilter === opt.id
-                            ? 'bg-sky-500 text-white font-medium'
-                            : 'bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-
-                    {allGenres.length > 1 && (
-                      <>
-                        <div className="w-px h-4 bg-white/10 mx-1" />
-                        {allGenres.map((genre) => (
-                          <button
-                            key={genre}
-                            onClick={() => setGenreFilter(genre)}
-                            className={`px-2.5 py-1 rounded-full transition-colors ${
-                              genreFilter === genre
-                                ? 'bg-sky-500/25 border border-sky-400/50 text-sky-200'
-                                : 'bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
-                            }`}
-                          >
-                            {genre}
-                          </button>
-                        ))}
-                      </>
-                    )}
-                  </div>
-
-                  <select
-                    value={sortMode}
-                    onChange={(e) => setSortMode(e.target.value as SortMode)}
-                    className="h-7 px-2.5 rounded-lg bg-[#1c1c22] border border-white/[0.08] text-xs text-zinc-200"
-                  >
-                    <option value="addedAt">排序：最近入库</option>
-                    <option value="rating">排序：评分最高</option>
-                    <option value="year">排序：上映年份</option>
-                  </select>
-                </div>
-              )}
-
-              {filteredLibraryItems.length === 0 ? (
-                <div className="py-14 px-4 rounded-2xl glass-surface text-center space-y-3">
-                  <HardDrive className="w-8 h-8 text-zinc-600 mx-auto" />
-                  <div className="text-xs text-zinc-400">
-                    {libraryItems.length === 0
-                      ? '已配置 WebDAV 源，点击右上角「增量扫描入库」即可自动解析文件名并生成 TMDB 海报墙'
-                      : '当前筛选条件下没有匹配的影片'}
-                  </div>
-                  {libraryItems.length === 0 && (
-                    <button
-                      onClick={() => void startLibraryScan()}
-                      disabled={scanProgress?.running}
-                      className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-medium"
-                    >
-                      立即扫描云盘生成海报墙
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+              {/* 海报网格 */}
+              {filteredLibraryItems.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-5">
                   {filteredLibraryItems.map((item) => (
-                    <div
+                    <button
                       key={item.id}
+                      onClick={() => openLibraryDetail(item)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         setContextMenu({ x: e.clientX, y: e.clientY, item });
                       }}
-                      className="group relative flex flex-col"
+                      title="点击查看详情，右键可重匹配 TMDB 或改名"
+                      className="group flex flex-col text-left focus:outline-none"
                     >
-                      <button
-                        onClick={() => openLibraryDetail(item)}
-                        className="text-left focus:outline-none"
-                      >
-                        <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-zinc-900 border border-white/[0.08] group-hover:border-sky-400/55 transition-all group-hover:-translate-y-1 shadow-glass">
-                          {item.posterUrl ? (
-                            <img
-                              src={item.posterUrl}
-                              alt={item.title}
-                              loading="lazy"
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-zinc-800/80 to-zinc-950 p-3 text-center">
-                              <Film className="w-8 h-8 text-zinc-600" />
-                              <span className="text-xs text-zinc-400 line-clamp-2">
-                                {item.title}
-                              </span>
-                            </div>
+                      <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-sky-400/45 transition-all duration-200 group-hover:-translate-y-1">
+                        {item.posterUrl ? (
+                          <img
+                            src={item.posterUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 bg-gradient-to-br from-zinc-800/75 to-zinc-950 p-4 text-center">
+                            <Film className="w-8 h-8 text-zinc-600" />
+                            <span className="text-xs font-medium text-zinc-300 line-clamp-2">
+                              {item.title}
+                            </span>
+                            <span className="text-[10px] text-amber-300/80 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-400/20">
+                              右键匹配 TMDB
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-60 group-hover:opacity-95 transition-opacity" />
+
+                        {/* 悬停中央柔和播放指示 */}
+                        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                          <div className="w-11 h-11 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow-2xl scale-90 group-hover:scale-100 transition-transform">
+                            <Play className="w-5 h-5 fill-zinc-950 ml-0.5" />
+                          </div>
+                        </div>
+
+                        {/* 右上角：仅保留精致评分徽章 */}
+                        {item.rating && item.rating > 0 ? (
+                          <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-md text-[10px] font-semibold text-amber-300 border border-white/10 flex items-center gap-0.5 tabular-nums">
+                            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                            {item.rating.toFixed(1)}
+                          </span>
+                        ) : null}
+
+                        {/* 左下角：清晰度/剧集数胶囊 */}
+                        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1">
+                          {item.specs[0] && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-md text-[10px] font-medium text-sky-200 border border-white/10">
+                              {item.specs[0]}
+                            </span>
                           )}
-
-                          {/* 左上角规格徽章（4K / HDR / DV / REMUX） */}
-                          <div className="absolute top-2 left-2 flex flex-wrap gap-1 max-w-[72%]">
-                            {item.specs.slice(0, 2).map((spec) => (
-                              <span
-                                key={spec}
-                                className="px-1.5 py-0.5 rounded bg-black/70 backdrop-blur-md text-[10px] font-semibold text-sky-300 border border-white/10"
-                              >
-                                {spec}
-                              </span>
-                            ))}
-                          </div>
-
-                          {/* 右上角 TMDB 评分 */}
-                          {item.rating ? (
-                            <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-md text-[10px] font-semibold text-amber-300 flex items-center gap-0.5 border border-amber-400/25">
-                              <Star className="w-2.5 h-2.5 fill-current" />
-                              {item.rating}
+                          {item.mediaType === 'tv' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-md text-[10px] text-zinc-200 border border-white/10 ml-auto">
+                              {item.episodes.length} 集
                             </span>
-                          ) : null}
-
-                          {/* 底部剧集/电影信息条 */}
-                          <div className="absolute bottom-0 left-0 right-0 px-2.5 py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent flex items-center justify-between text-[10px] text-zinc-200">
-                            <span>
-                              {item.mediaType === 'tv'
-                                ? `剧集 · ${item.episodes.length} 集`
-                                : '电影'}
-                            </span>
-                            {item.year && <span className="text-zinc-400">{item.year}</span>}
-                          </div>
+                          )}
                         </div>
+                      </div>
 
-                        <div className="mt-2 px-0.5">
-                          <div className="text-xs font-medium text-zinc-100 truncate group-hover:text-sky-300 transition-colors">
-                            {item.title}
-                          </div>
-                          <div className="text-[11px] text-zinc-500 truncate mt-0.5">
-                            {item.genres?.slice(0, 2).join(' / ') || item.sourceName}
-                          </div>
+                      <div className="mt-2.5 px-0.5">
+                        <div className="text-[13px] font-medium text-zinc-100 truncate group-hover:text-sky-300 transition-colors">
+                          {item.title}
                         </div>
-                      </button>
-
-                      {/* 悬浮重匹配小按钮 */}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setRematchTarget(item);
-                        }}
-                        title="手动搜索重新匹配 TMDB"
-                        className="absolute bottom-11 right-2 px-2 py-1 rounded-md bg-black/80 hover:bg-sky-500 text-[10px] text-zinc-200 hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        重匹配
-                      </button>
-                    </div>
+                        <div className="text-[11px] text-zinc-500 truncate mt-0.5 tabular-nums">
+                          {[item.year, item.genres?.[0] || (item.mediaType === 'tv' ? '剧集' : '电影')]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      </div>
+                    </button>
                   ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* 3. 自定义网页源直达栏（若有） */}
-          {customMainSources.length > 0 && (
-            <section>
-              <div className="flex items-center justify-between mb-2.5">
-                <div className="flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-sky-400" />
-                  <h2 className="text-sm font-semibold text-zinc-100">自定义网页源直达</h2>
-                </div>
-                <span className="text-[11px] text-zinc-500">点击直接以内置 WebView 浏览</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {customMainSources.map((src) => (
-                  <button
-                    key={src.id}
-                    onClick={() =>
-                      navigate(
-                        `/web?url=${encodeURIComponent(src.url)}&title=${encodeURIComponent(
-                          src.name
-                        )}`
-                      )
-                    }
-                    className="px-3.5 py-2 rounded-xl glass-surface hover:bg-sky-500/15 hover:border-sky-400/40 text-xs text-zinc-200 hover:text-sky-100 flex items-center gap-2 transition-all"
-                  >
-                    <Globe className="w-3.5 h-3.5 text-sky-400" />
-                    <span>{src.name}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* 4. 标准 JSON / M3U 聚合片库（若有） */}
-          {nonWebdavCatalogSources.length > 0 && (
-            <section>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2.5">
-                  <Compass className="w-4 h-4 text-sky-400" />
-                  <h2 className="text-sm font-semibold text-zinc-100">在线片源聚合</h2>
-                  {failedCount > 0 && (
-                    <span className="text-xs text-zinc-500">
-                      （{failedCount} 个片源暂未响应，已自动跳过）
-                    </span>
-                  )}
-                </div>
-                <button
-                  onClick={() => void loadCatalog()}
-                  disabled={loading}
-                  className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                  刷新片库
-                </button>
-              </div>
-
-              {loading ? (
-                <SkeletonGrid count={12} />
-              ) : catalog.length === 0 ? (
-                <div className="py-10 text-center text-xs text-zinc-500 rounded-2xl glass-surface">
-                  当前在线片源暂未返回列表，可在顶部搜索框直接检索。
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                  {catalog.map((media) => (
-                    <MediaPosterCard
-                      key={`${media.mediaKey}_${media.vodId}`}
-                      media={media}
-                      onClick={openDetail}
-                    />
-                  ))}
+                <div className="py-16 rounded-2xl cinema-card flex flex-col items-center justify-center gap-3 text-zinc-400">
+                  <Sparkles className="w-8 h-8 text-sky-400/70" />
+                  <div className="text-sm text-zinc-200">
+                    {libraryItems.length === 0
+                      ? '云盘已连接，点击右上角「扫描更新」生成影院海报墙'
+                      : '当前筛选条件下暂无影片'}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
+                    {libraryItems.length === 0 ? (
+                      <button
+                        onClick={() => void startLibraryScan()}
+                        className="h-8 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs text-white font-medium"
+                      >
+                        立即扫描入库
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          setTypeFilter('all');
+                          setGenreFilter('全部');
+                        }}
+                        className="h-8 px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200"
+                      >
+                        重置筛选
+                      </button>
+                    )}
+                    <button
+                      onClick={() => navigate('/files')}
+                      className="h-8 px-4 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-300 flex items-center gap-1.5"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      浏览原始文件
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
-          )}
+          </div>
         </div>
       )}
 
-      {/* 右键海报快捷菜单：重匹配 TMDB / 手动重命名 / 从海报墙移除 */}
+      {/* 右键海报快捷菜单 */}
       {contextMenu && (
         <div
-          className="fixed z-[90] w-44 py-1.5 rounded-xl glass-panel shadow-glass border border-white/10 text-xs"
           style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 190),
-            top: Math.min(contextMenu.y, window.innerHeight - 140),
+            left: Math.min(contextMenu.x, window.innerWidth - 200),
+            top: Math.min(contextMenu.y, window.innerHeight - 160),
           }}
+          className="fixed z-50 w-48 py-1.5 rounded-xl glass-panel shadow-2xl border border-white/10 text-xs"
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -532,10 +601,10 @@ export const Home: React.FC = () => {
               setRematchTarget(contextMenu.item);
               setContextMenu(null);
             }}
-            className="w-full px-3.5 py-2 text-left text-zinc-200 hover:bg-sky-500/20 hover:text-sky-200 flex items-center gap-2"
+            className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-sky-500/20 hover:text-sky-200 flex items-center gap-2"
           >
             <SearchCheck className="w-3.5 h-3.5 text-sky-400" />
-            重新匹配 TMDB
+            手动搜索重匹配 TMDB
           </button>
           <button
             onClick={() => {
@@ -543,10 +612,10 @@ export const Home: React.FC = () => {
               setRenameDraft(contextMenu.item.title);
               setContextMenu(null);
             }}
-            className="w-full px-3.5 py-2 text-left text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2"
+            className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-white/10 flex items-center gap-2"
           >
-            <Edit3 className="w-3.5 h-3.5 text-zinc-400" />
-            手动修改片名
+            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+            自定义修改显示片名
           </button>
           <div className="my-1 border-t border-white/[0.07]" />
           <button
@@ -555,9 +624,9 @@ export const Home: React.FC = () => {
               setContextMenu(null);
               await window.prismApi?.library.removeItem(target.id);
               await refreshLibrary();
-              showToast(`已从海报墙移除：${target.title}`, 'info');
+              showToast(`已从海报墙移除《${target.title}》`, 'info');
             }}
-            className="w-full px-3.5 py-2 text-left text-rose-300 hover:bg-rose-500/20 flex items-center gap-2"
+            className="w-full px-3 py-2 text-left text-rose-300 hover:bg-rose-500/20 flex items-center gap-2"
           >
             <Trash2 className="w-3.5 h-3.5" />
             从海报墙移除
@@ -565,60 +634,69 @@ export const Home: React.FC = () => {
         </div>
       )}
 
-      {/* 手动修改片名弹窗 */}
+      {/* 自定义片名弹窗 */}
       {renameTarget && (
         <div
-          className="fixed inset-0 z-[85] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setRenameTarget(null)}
         >
-          <form
+          <div
+            className="w-full max-w-md rounded-2xl glass-panel p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!renameDraft.trim()) return;
-              await window.prismApi?.library.renameItem(renameTarget.id, renameDraft.trim());
-              await refreshLibrary();
-              showToast(`已改名为：${renameDraft.trim()}`, 'success');
-              setRenameTarget(null);
-            }}
-            className="w-full max-w-sm rounded-2xl glass-panel p-5 space-y-4"
           >
-            <div className="text-sm font-semibold text-zinc-100">修改显示片名</div>
+            <h3 className="text-sm font-semibold text-white">修改海报显示片名</h3>
             <input
               type="text"
-              autoFocus
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
-              placeholder="输入电影或剧集名称"
+              autoFocus
+              onKeyDown={async (e) => {
+                if (e.key === 'Enter' && renameDraft.trim()) {
+                  await window.prismApi?.library.renameItem(renameTarget.id, renameDraft.trim());
+                  await refreshLibrary();
+                  setRenameTarget(null);
+                  showToast('已更新影片名称', 'success');
+                }
+              }}
               className="w-full h-9 px-3 rounded-lg bg-white/[0.06] border border-white/[0.1] text-xs text-zinc-100 focus:outline-none focus:border-sky-400/60"
             />
             <div className="flex justify-end gap-2">
               <button
-                type="button"
                 onClick={() => setRenameTarget(null)}
-                className="h-8 px-3 rounded-lg bg-white/[0.06] text-xs text-zinc-300"
+                className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-300"
               >
                 取消
               </button>
               <button
-                type="submit"
-                className="h-8 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-xs font-medium"
+                onClick={async () => {
+                  if (!renameDraft.trim()) return;
+                  await window.prismApi?.library.renameItem(renameTarget.id, renameDraft.trim());
+                  await refreshLibrary();
+                  setRenameTarget(null);
+                  showToast('已更新影片名称', 'success');
+                }}
+                className="h-8 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs text-white font-medium"
               >
-                保存片名
+                保存
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
 
-      {/* 长按 / 右键手动重新匹配 TMDB 弹窗 */}
+      {/* 右键海报手动重新匹配 TMDB */}
       {rematchTarget && (
         <TmdbMatchModal
-          open={Boolean(rematchTarget)}
-          onClose={() => setRematchTarget(null)}
+          open={true}
           itemId={rematchTarget.id}
           initialTitle={rematchTarget.title}
           initialType={rematchTarget.mediaType}
+          onClose={() => setRematchTarget(null)}
+          onMatched={async () => {
+            setRematchTarget(null);
+            await refreshLibrary();
+            showToast('已重新匹配 TMDB 元数据与高清海报', 'success');
+          }}
         />
       )}
     </div>

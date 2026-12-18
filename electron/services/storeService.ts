@@ -3,19 +3,9 @@ import Store from 'electron-store';
 import fs from 'fs';
 import path from 'path';
 
-export type SourceType = 'json_api' | 'm3u' | 'webdav' | 'custom_web';
+export type SourceType = 'webdav' | 'json_api' | 'm3u';
 
-export type SourceRole = 'main' | 'search_only' | 'webview_only';
-
-export interface CustomParseRules {
-  mode?: 'auto' | 'css' | 'json';
-  listSelector?: string;
-  titleSelector?: string;
-  coverSelector?: string;
-  linkSelector?: string;
-  nextPageSelector?: string;
-  mediaUrlField?: string;
-}
+export type SourceRole = 'main' | 'search_only';
 
 export interface SourceConfig {
   id: string;
@@ -25,8 +15,6 @@ export interface SourceConfig {
   enabled: boolean;
   role?: SourceRole;
   scanRoots?: string[];
-  searchUrlTemplate?: string;
-  parseRules?: CustomParseRules;
   username?: string;
   password?: string;
   headers?: Record<string, string>;
@@ -54,6 +42,7 @@ export interface HistoryItem {
   mediaKey: string;
   title: string;
   poster?: string;
+  backdropUrl?: string;
   sourceId: string;
   sourceName: string;
   vodId: string;
@@ -94,12 +83,15 @@ export interface MediaPreference {
   subtitleOffsetSec: number;
   subtitleFontSize: number;
   subtitleBottomPx: number;
+  subtitleColor?: string;
+  subtitleBgOpacity?: number;
   aspectRatio: '16:9' | '21:9' | 'default' | 'fill';
   brightness: number;
   contrast: number;
   saturate: number;
   preferredRouteId?: string;
   preferredAudioTrack?: string;
+  preferredAudioIndex?: number;
   preferredSubtitleName?: string;
 }
 
@@ -109,6 +101,7 @@ export interface AppSettings {
   tmdbApiBaseUrl: string;
   tmdbImageBaseUrl: string;
   proxyUrl: string;
+  githubProxyUrl: string;
   alistExePath: string;
   alistAutoStart: boolean;
   externalPlayerPath: string;
@@ -141,6 +134,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tmdbApiBaseUrl: 'https://api.themoviedb.org/3',
   tmdbImageBaseUrl: 'https://image.tmdb.org/t/p',
   proxyUrl: '',
+  githubProxyUrl: '',
   alistExePath: '',
   alistAutoStart: true,
   externalPlayerPath: '',
@@ -220,8 +214,10 @@ class StoreService {
     if (!settings.cacheDir) {
       settings.cacheDir = this.getDefaultCacheDir();
     }
+    const rawSources = this.dataStore.get('sources') || [];
+    const cleanSources = rawSources.filter((s) => String(s.type) !== 'custom_web');
     return {
-      sources: this.dataStore.get('sources') || [],
+      sources: cleanSources,
       history: this.dataStore.get('history') || [],
       favorites: this.dataStore.get('favorites') || [],
       searchHistory: (this.dataStore.get('searchHistory') || []).slice(0, 5),
@@ -267,14 +263,16 @@ class StoreService {
     return this.getSettings();
   }
 
-  // 片源管理
+  // 片源管理（自动过滤已废弃的外部网页源）
   getSources(): SourceConfig[] {
-    return this.dataStore.get('sources') || [];
+    const raw = this.dataStore.get('sources') || [];
+    return raw.filter((s) => String(s.type) !== 'custom_web');
   }
 
   saveSources(sources: SourceConfig[]): SourceConfig[] {
-    this.dataStore.set('sources', sources);
-    return sources;
+    const clean = sources.filter((s) => String(s.type) !== 'custom_web');
+    this.dataStore.set('sources', clean);
+    return clean;
   }
 
   // 搜索历史（严格保留最近 5 条）

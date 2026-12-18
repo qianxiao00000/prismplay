@@ -343,6 +343,60 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
                 className="w-full accent-sky-400"
               />
             </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div>
+                <div className="text-zinc-300 mb-1.5">字幕颜色</div>
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { label: '纯白', value: '#FFFFFF' },
+                    { label: '暖黄', value: '#FDE047' },
+                    { label: '天青', value: '#7DD3FC' },
+                  ].map((c) => {
+                    const active = (pref.subtitleColor || '#FFFFFF') === c.value;
+                    return (
+                      <button
+                        key={c.value}
+                        onClick={() => onChangePref({ subtitleColor: c.value })}
+                        className={`flex-1 py-1 rounded-lg border text-[11px] transition-colors ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {c.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-zinc-300 mb-1.5">黑底框</div>
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { label: '无底', value: 0 },
+                    { label: '柔和', value: 0.52 },
+                    { label: '深黑', value: 0.8 },
+                  ].map((o) => {
+                    const active = Math.abs((pref.subtitleBgOpacity ?? 0.52) - o.value) < 0.05;
+                    return (
+                      <button
+                        key={o.label}
+                        onClick={() => onChangePref({ subtitleBgOpacity: o.value })}
+                        className={`flex-1 py-1 rounded-lg border text-[11px] transition-colors ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {o.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </>
         )}
 
