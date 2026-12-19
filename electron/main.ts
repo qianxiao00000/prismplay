@@ -244,6 +244,14 @@ function createWindow() {
     mainWindow?.webContents.send('window:maximizedChanged', false);
   });
 
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('window:fullScreenChanged', true);
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('window:fullScreenChanged', false);
+  });
+
   mainWindow.on('close', (event) => {
     if (!isQuitting && storeService.getSettings().minimizeToTray) {
       event.preventDefault();

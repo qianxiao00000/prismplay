@@ -5,6 +5,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import path from 'path';
+import zlib from 'zlib';
 import { storeService, SourceConfig } from './storeService';
 import { decodeSubtitleBuffer } from './mediaService';
 import { ffmpegService } from './ffmpegService';
@@ -456,32 +457,69 @@ class WebDavProxyService {
 
       if (fs.existsSync(cachedPath)) {
         const cachedText = fs.readFileSync(cachedPath, 'utf-8');
-        return {
-          ok: true,
-          name,
-          ext,
-          content: cachedText,
-          encoding: 'utf-8 (cached)',
-          cachedPath,
-        };
+        const trimmedCache = cachedText.trim();
+        const looksHtml = /^<!doctype html|^<html\b/i.test(trimmedCache);
+        if (trimmedCache.length > 8 && !looksHtml) {
+          return {
+            ok: true,
+            name,
+            ext,
+            content: cachedText,
+            encoding: 'utf-8 (cached)',
+            cachedPath,
+          };
+        }
+        try {
+          fs.unlinkSync(cachedPath);
+        } catch {
+          // ignore
+        }
       }
 
       const source = storeService.getSources().find((s) => s.id === sourceId);
-      const { res } = await this.openUpstreamStream(subtitleUrl, source, 'GET', undefined, false);
-      const status = res.statusCode || 0;
+      let opened = await this.openUpstreamStream(subtitleUrl, source, 'GET', undefined, false);
+      let status = opened.res.statusCode || 0;
+      if (status === 401 || status === 403) {
+        opened.res.destroy();
+        opened.req.destroy();
+        opened = await this.openUpstreamStream(subtitleUrl, source, 'GET', undefined, true);
+        status = opened.res.statusCode || 0;
+      }
+      const { res } = opened;
       if (status < 200 || status >= 300) {
         res.destroy();
         return { ok: false, name, ext, message: `下载外挂字幕失败 (HTTP ${status})` };
       }
 
-      const buffer: Buffer = await new Promise((resolve, reject) => {
+      const rawBuffer: Buffer = await new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
         res.on('end', () => resolve(Buffer.concat(chunks)));
         res.on('error', reject);
       });
 
+      const enc = String(res.headers['content-encoding'] || '').toLowerCase();
+      let buffer = rawBuffer;
+      try {
+        if (enc.includes('gzip') || (rawBuffer.length >= 2 && rawBuffer[0] === 0x1f && rawBuffer[1] === 0x8b)) {
+          buffer = zlib.gunzipSync(rawBuffer);
+        } else if (enc.includes('deflate')) {
+          buffer = zlib.inflateSync(rawBuffer);
+        }
+      } catch {
+        buffer = rawBuffer;
+      }
+
       const { text, encoding } = decodeSubtitleBuffer(buffer);
+      const trimmed = text.trim();
+      if (!trimmed || /^<!doctype html|^<html\b/i.test(trimmed)) {
+        return {
+          ok: false,
+          name,
+          ext,
+          message: '外挂字幕下载内容无效（可能是网盘直链过期或返回了错误页）',
+        };
+      }
       fs.writeFileSync(cachedPath, text, 'utf-8');
 
       return { ok: true, name, ext, content: text, encoding, cachedPath };

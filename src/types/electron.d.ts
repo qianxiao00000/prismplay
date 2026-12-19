@@ -10,6 +10,7 @@ import {
   CloudTransferResult,
   DetectedProxyItem,
   DlnaDeviceInfo,
+  ExternalSubtitleTrack,
   FavoriteItem,
   HistoryItem,
   LibraryItemWithEpisodes,
@@ -36,6 +37,8 @@ export interface PrismApi {
     toggleMiniMode: (enable?: boolean) => Promise<boolean>;
     getMiniMode: () => Promise<boolean>;
     setFullScreen: (flag: boolean) => Promise<boolean>;
+    isFullScreen: () => Promise<boolean>;
+    onFullScreenChanged: (cb: (isFull: boolean) => void) => () => void;
     onMaximizedChanged: (cb: (isMax: boolean) => void) => () => void;
     onMiniModeChanged: (cb: (isMini: boolean) => void) => () => void;
     onBossKey: (cb: () => void) => () => void;
@@ -151,6 +154,10 @@ export interface PrismApi {
       cachedPath?: string;
       message?: string;
     }>;
+    discoverSubtitles: (
+      sourceId: string,
+      videoRawUrl: string
+    ) => Promise<ExternalSubtitleTrack[]>;
   };
   externalPlayer: {
     detect: () => Promise<Array<{ name: string; exePath: string }>>;

@@ -18,6 +18,7 @@ export const TitleBar: React.FC = () => {
   const {
     searchHistory,
     isMaximized,
+    isFullScreen,
     isMiniMode,
     setShowShortcuts,
     addSearchHistory,
@@ -58,6 +59,11 @@ export const TitleBar: React.FC = () => {
     await addSearchHistory(kw);
     navigate(`/search?q=${encodeURIComponent(kw)}`);
   };
+
+  // 桌面原生全屏播放时自动隐藏标题栏，获得 100% 沉浸无遮挡视口
+  if (isFullScreen && location.pathname === '/player') {
+    return null;
+  }
 
   // 置顶迷你窗模式下的极简无边框顶部浮条
   if (isMiniMode) {

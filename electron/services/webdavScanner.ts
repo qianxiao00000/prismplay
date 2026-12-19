@@ -153,27 +153,44 @@ function parsePropfindXml(
 
   // 自动将同目录外挂字幕关联到视频条目：
   // 1. 若同目录仅 1 个视频（典型「一电影一文件夹」），挂载同目录全部字幕
-  // 2. 多视频目录优先匹配同前缀，其余字幕也保留为兜底候选
+  // 2. 多视频目录优先匹配同前缀/同集号，其余字幕也保留为兜底候选（防止命名不一致导致字幕丢失）
   const videoFiles = entries.filter((e) => e.isVideo);
   const subFiles = entries.filter((e) => e.isSubtitle);
+  const extractEpTag = (name: string): string | null => {
+    const m =
+      name.match(/S\d{1,2}E(\d{1,3})/i) ||
+      name.match(/\bE[Pp]?\.?(\d{1,3})\b/i) ||
+      name.match(/第\s*0*(\d{1,3})\s*[集话]/);
+    return m ? String(parseInt(m[1], 10)) : null;
+  };
+
   for (const entry of entries) {
     if (!entry.isVideo) continue;
     const videoBase = stripExt(entry.name).toLowerCase();
-    const matchedRaw =
-      videoFiles.length === 1
-        ? subFiles
-        : subFiles.filter((sub) => {
-            const subBase = stripExt(sub.name).toLowerCase();
-            return (
-              subBase === videoBase ||
-              subBase.startsWith(`${videoBase}.`) ||
-              subBase.startsWith(`${videoBase}_`) ||
-              subBase.startsWith(`${videoBase}-`) ||
-              videoBase.includes(subBase)
-            );
-          });
+    const videoEp = extractEpTag(videoBase);
+    let orderedSubs: WebDavEntry[];
+    if (videoFiles.length === 1) {
+      orderedSubs = subFiles;
+    } else {
+      const exact: WebDavEntry[] = [];
+      const fallback: WebDavEntry[] = [];
+      for (const sub of subFiles) {
+        const subBase = stripExt(sub.name).toLowerCase();
+        const subEp = extractEpTag(subBase);
+        const isMatch =
+          subBase === videoBase ||
+          subBase.startsWith(`${videoBase}.`) ||
+          subBase.startsWith(`${videoBase}_`) ||
+          subBase.startsWith(`${videoBase}-`) ||
+          videoBase.includes(subBase) ||
+          (videoEp !== null && subEp !== null && videoEp === subEp);
+        if (isMatch) exact.push(sub);
+        else fallback.push(sub);
+      }
+      orderedSubs = [...exact, ...fallback];
+    }
 
-    entry.subtitles = matchedRaw.map((sub) => ({
+    entry.subtitles = orderedSubs.map((sub) => ({
       name: sub.name,
       ext: sub.ext,
       url: sub.rawUrl,
@@ -309,6 +326,85 @@ export async function listWebDavDirectory(
   }
 
   return parsePropfindXml(res.body, res.finalUrl, source.id);
+}
+
+const SUBTITLE_DIR_PATTERN = /^(subs?|subtitles?|字幕|外挂字幕|chs|cht)$/i;
+
+/**
+ * 播放视频时实时探测该视频所在目录（以及同级 Subs/Subtitles/字幕 子目录）下的全部外挂字幕，
+ * 确保后保存进网盘的字幕无需重新全盘扫描也能立即显示与切换
+ */
+export async function discoverWebDavSubtitlesForVideo(
+  source: SourceConfig,
+  videoRawUrl: string
+): Promise<ExternalSubtitleTrack[]> {
+  if (!videoRawUrl || !/^https?:\/\//i.test(videoRawUrl)) return [];
+  let parentDirUrl: string;
+  let videoName = '';
+  try {
+    const parsed = new URL(videoRawUrl);
+    const segments = parsed.pathname.split('/');
+    videoName = decodeURIComponent(segments.pop() || '');
+    parsed.pathname = `${segments.join('/')}/`;
+    parsed.search = '';
+    parsed.hash = '';
+    parentDirUrl = parsed.toString();
+  } catch {
+    return [];
+  }
+
+  try {
+    const entries = await listWebDavDirectory(source, parentDirUrl, 10000);
+    const matchedVideo = entries.find(
+      (e) => e.isVideo && (e.rawUrl === videoRawUrl || e.name === videoName)
+    );
+    const tracks: ExternalSubtitleTrack[] = [];
+    const seen = new Set<string>();
+
+    const pushTrack = (t: ExternalSubtitleTrack) => {
+      if (seen.has(t.url)) return;
+      seen.add(t.url);
+      tracks.push(t);
+    };
+
+    (matchedVideo?.subtitles || []).forEach(pushTrack);
+    entries
+      .filter((e) => e.isSubtitle)
+      .forEach((sub) =>
+        pushTrack({
+          name: sub.name,
+          ext: sub.ext,
+          url: sub.rawUrl,
+          filePath: sub.filePath,
+          sourceId: source.id,
+        })
+      );
+
+    // 顺手探测同级 Subs / Subtitles / 字幕 子目录
+    const subDirs = entries.filter((e) => e.isDir && SUBTITLE_DIR_PATTERN.test(e.name.trim()));
+    for (const dir of subDirs.slice(0, 2)) {
+      try {
+        const subEntries = await listWebDavDirectory(source, dir.rawUrl, 8000);
+        subEntries
+          .filter((e) => e.isSubtitle)
+          .forEach((sub) =>
+            pushTrack({
+              name: `${dir.name}/${sub.name}`,
+              ext: sub.ext,
+              url: sub.rawUrl,
+              filePath: sub.filePath,
+              sourceId: source.id,
+            })
+          );
+      } catch {
+        // ignore single subdir error
+      }
+    }
+
+    return tracks;
+  } catch {
+    return [];
+  }
 }
 
 class WebDavScannerService {

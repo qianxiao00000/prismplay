@@ -37,6 +37,7 @@ interface AppContextValue {
   selectedSourceIds: string[];
   setSelectedSourceIds: React.Dispatch<React.SetStateAction<string[]>>;
   isMaximized: boolean;
+  isFullScreen: boolean;
   isMiniMode: boolean;
   showShortcuts: boolean;
   setShowShortcuts: React.Dispatch<React.SetStateAction<boolean>>;
@@ -163,6 +164,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [alistStatus, setAlistStatus] = useState<AlistRuntimeStatus | null>(null);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [isFullScreen, setIsFullScreen] = useState(false);
   const [isMiniMode, setIsMiniMode] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateStatePayload>({ status: 'idle' });
@@ -197,11 +199,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setReady(true);
       return;
     }
-    const [all, ver, dir, isMax, mini, upd, libItems, alistSt] = await Promise.all([
+    const [all, ver, dir, isMax, isFull, mini, upd, libItems, alistSt] = await Promise.all([
       api.store.getAll(),
       api.app.getVersion(),
       api.app.getDataDir(),
       api.window.isMaximized(),
+      api.window.isFullScreen(),
       api.window.getMiniMode(),
       api.updater.getState(),
       api.library.getItems(),
@@ -215,6 +218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAppVersion(ver);
     setDataDir(dir);
     setIsMaximized(isMax);
+    setIsFullScreen(isFull);
     setIsMiniMode(mini);
     setUpdateState(upd);
     setLibraryItems(libItems || []);
@@ -228,6 +232,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!api) return;
 
     const unsubMax = api.window.onMaximizedChanged((val) => setIsMaximized(val));
+    const unsubFull = api.window.onFullScreenChanged((val) => setIsFullScreen(val));
     const unsubMini = api.window.onMiniModeChanged((val) => setIsMiniMode(val));
     const unsubUpdater = api.updater.onStatus((state) => {
       setUpdateState(state);
@@ -245,6 +250,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       unsubMax();
+      unsubFull();
       unsubMini();
       unsubUpdater();
       unsubScan();
@@ -459,6 +465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         selectedSourceIds,
         setSelectedSourceIds,
         isMaximized,
+        isFullScreen,
         isMiniMode,
         showShortcuts,
         setShowShortcuts,

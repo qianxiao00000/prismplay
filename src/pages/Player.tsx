@@ -11,12 +11,13 @@ import {
   FastForward,
   Heart,
   ListVideo,
+  Loader2,
   Minimize2,
   Moon,
+  Play,
   SkipForward,
   SlidersHorizontal,
   Volume2,
-  X,
   Zap,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
@@ -41,6 +42,7 @@ import {
   SubtitleVideoMenu,
 } from '@/components/player/SubtitleVideoMenu';
 import { DlnaModal } from '@/components/DlnaModal';
+import { PlayerControlBar } from '@/components/player/PlayerControlBar';
 import { usePlayerTimers } from '@/hooks/player/usePlayerTimers';
 
 const DEFAULT_PREF: MediaPreference = {
@@ -64,6 +66,7 @@ export const Player: React.FC = () => {
     sources,
     history,
     favorites,
+    isFullScreen,
     isMiniMode,
     upsertHistory,
     toggleFavorite,
@@ -77,9 +80,19 @@ export const Player: React.FC = () => {
 
   const [routeIndex, setRouteIndex] = useState(activePlayback?.routeIndex ?? 0);
   const [episodeIndex, setEpisodeIndex] = useState(activePlayback?.episodeIndex ?? 0);
-  const [showSidePanel, setShowSidePanel] = useState(true);
+  const [showSidePanel, setShowSidePanel] = useState(false);
   const [showControlMenu, setShowControlMenu] = useState(false);
+  const [activePopover, setActivePopover] = useState<'none' | 'speed' | 'subtitle' | 'audio'>('none');
   const [showDlnaModal, setShowDlnaModal] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isBuffering, setIsBuffering] = useState(true);
+  const [bufferingText, setBufferingText] = useState('正在缓冲视频流…');
+  const [bufferedSec, setBufferedSec] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [clockText, setClockText] = useState('');
+  const [discoveredWebDavSubs, setDiscoveredWebDavSubs] = useState<ExternalSubtitleTrack[]>([]);
+  const lastNonZeroVolumeRef = useRef(100);
+  const clickTimerRef = useRef<number | null>(null);
 
   const [speedMap, setSpeedMap] = useState<Record<string, RouteSpeedResult>>({});
   const [testingSpeed, setTestingSpeed] = useState(false);
@@ -141,8 +154,45 @@ export const Player: React.FC = () => {
   const [volumePercent, setVolumePercent] = useState(100);
   const [nightVoiceMode, setNightVoiceMode] = useState(false);
 
-  // 全屏 2.5s 自动隐藏光标与 UI / HUD 提示 / 睡眠定时器
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  // 窗口级原生全屏状态（彻底解决 DOM 全屏遮挡字幕/进度条与快进退出全屏问题）
+  const isFullscreen = isFullScreen;
+  const toggleFullscreen = useCallback(
+    async (target?: boolean) => {
+      const next = typeof target === 'boolean' ? target : !isFullscreen;
+      if (window.prismApi) {
+        await window.prismApi.window.setFullScreen(next);
+      } else if (next) {
+        await document.documentElement.requestFullscreen?.().catch(() => {});
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen?.().catch(() => {});
+      }
+      if (next) {
+        setShowSidePanel(false);
+      }
+    },
+    [isFullscreen]
+  );
+
+  // 离开播放页时若仍处于全屏则自动还原窗口
+  useEffect(() => {
+    return () => {
+      void window.prismApi?.window.setFullScreen(false);
+    };
+  }, []);
+
+  // 全屏右上角低调系统时钟（每 30 秒刷新）
+  useEffect(() => {
+    const updateClock = () => {
+      const d = new Date();
+      setClockText(
+        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+      );
+    };
+    updateClock();
+    const timer = window.setInterval(updateClock, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const pauseForSleep = useCallback(() => {
     artRef.current?.video?.pause();
   }, []);
@@ -541,7 +591,7 @@ export const Player: React.FC = () => {
     [currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId, showToast]
   );
 
-  // 转码模式下精准跳转秒数或切换国语/原声多音轨（无缝继承当前进度）
+  // 转码模式下精准跳转秒数或切换国语/原声多音轨（无缝继承当前进度，绝不退出全屏）
   const seekTranscodeTo = useCallback(
     async (targetSec: number, audioIdx = activeFfmpegAudioIdx) => {
       if (!window.prismApi || !currentEpisode?.url) return;
@@ -552,6 +602,9 @@ export const Player: React.FC = () => {
           ? Math.min(probedDurationRef.current - 2, targetSec)
           : targetSec
       );
+      setIsBuffering(true);
+      setBufferingText(`正在跳转至 ${formatDuration(safeSec)}…`);
+      setCurrentTime(safeSec);
       setTranscodeStartSec(safeSec);
       setActiveFfmpegAudioIdx(audioIdx);
       setUseTranscode(true);
@@ -565,6 +618,77 @@ export const Player: React.FC = () => {
     },
     [activeFfmpegAudioIdx, currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId]
   );
+
+  // 统一跳转接口：兼容直通播放与 FFmpeg 实时转码
+  const seekToAbsolute = useCallback(
+    (targetSec: number) => {
+      const video = artRef.current?.video;
+      const maxDur =
+        useTranscodeRef.current && probedDurationRef.current > 0
+          ? probedDurationRef.current
+          : video?.duration || duration || 0;
+      const clamped = Math.max(0, maxDur > 2 ? Math.min(maxDur - 1, targetSec) : targetSec);
+
+      if (useTranscodeRef.current) {
+        void seekTranscodeTo(clamped);
+      } else if (video) {
+        video.currentTime = clamped;
+        setCurrentTime(clamped);
+      }
+      resetFullscreenIdle();
+    },
+    [duration, resetFullscreenIdle, seekTranscodeTo]
+  );
+
+  const stepSeek = useCallback(
+    (deltaSec: number) => {
+      const video = artRef.current?.video;
+      const nowSec = useTranscodeRef.current
+        ? transcodeStartRef.current + (video?.currentTime || 0)
+        : video?.currentTime ?? currentTime;
+      seekToAbsolute(nowSec + deltaSec);
+      flashHud(deltaSec > 0 ? `快进 ${deltaSec} 秒` : `后退 ${Math.abs(deltaSec)} 秒`);
+    },
+    [currentTime, flashHud, seekToAbsolute]
+  );
+
+  const handleTogglePlay = useCallback(() => {
+    const video = artRef.current?.video;
+    if (!video) return;
+    if (video.paused) {
+      void video.play();
+      flashHud('继续播放');
+    } else {
+      video.pause();
+      flashHud('已暂停');
+    }
+    resetFullscreenIdle();
+  }, [flashHud, resetFullscreenIdle]);
+
+  const handleChangePlaybackRate = useCallback(
+    (rate: number) => {
+      const video = artRef.current?.video;
+      setPlaybackRate(rate);
+      if (video) {
+        video.playbackRate = rate;
+      }
+      flashHud(`倍速 ${rate}x`);
+    },
+    [flashHud]
+  );
+
+  const handleCycleAspectRatio = useCallback(() => {
+    const order: MediaPreference['aspectRatio'][] = ['default', 'fill', '21:9', '16:9'];
+    const labels: Record<MediaPreference['aspectRatio'], string> = {
+      default: '原始比例',
+      fill: '铺满屏幕',
+      '21:9': '21:9 去黑边',
+      '16:9': '16:9 拉伸',
+    };
+    const next = order[(order.indexOf(pref.aspectRatio) + 1) % order.length];
+    updatePref({ aspectRatio: next });
+    flashHud(`画面比例：${labels[next]}`);
+  }, [pref.aspectRatio, updatePref, flashHud]);
 
   const handleSelectFfmpegAudio = useCallback(
     async (audioIdx: number) => {
@@ -739,19 +863,67 @@ export const Player: React.FC = () => {
     showToast(res.message, res.ok ? 'success' : 'warning');
   }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentEpisode?.title, currentRoute?.sourceId, sources, activePlayback?.title, activeSubLocalPath, showToast]);
 
-  // 切换剧集时自动挂载同目录匹配到的 WebDAV 外挂字幕（优先中文字幕）
+  // 合并扫描记录字幕 + 实时目录探测字幕（去重）
+  const allWebDavSubtitles = useMemo(() => {
+    const map = new Map<string, ExternalSubtitleTrack>();
+    (currentEpisode?.subtitles || []).forEach((s) => map.set(s.url, s));
+    discoveredWebDavSubs.forEach((s) => {
+      if (!map.has(s.url)) map.set(s.url, s);
+    });
+    return Array.from(map.values());
+  }, [currentEpisode?.subtitles, discoveredWebDavSubs]);
+
+  // 切换剧集时：既立即加载已扫描的同目录字幕，也实时探测网盘当前目录与 Subs/字幕 子目录的新字幕
   useEffect(() => {
-    const subs = currentEpisode?.subtitles || [];
-    if (subs.length === 0) {
-      setActiveWebDavSubUrl(null);
-      return;
+    let cancelled = false;
+    setDiscoveredWebDavSubs([]);
+    setSubtitleName(null);
+    setSubtitleEncoding(null);
+    setActiveWebDavSubUrl(null);
+    setActiveFfmpegSubIdx(null);
+    setSubtitleCues([]);
+    setCurrentSubtitle('');
+
+    const pickPreferred = (list: ExternalSubtitleTrack[]) =>
+      list.find((s) => /(zh|chs|cht|sc|tc|cn|简|繁|中)/i.test(s.name)) || list[0];
+
+    const presetSubs = currentEpisode?.subtitles || [];
+    let autoLoaded = false;
+    if (presetSubs.length > 0) {
+      const preferred = pickPreferred(presetSubs);
+      if (preferred) {
+        autoLoaded = true;
+        void handleSelectWebDavSubtitle(preferred, true);
+      }
     }
-    const preferred =
-      subs.find((s) => /(zh|chs|cht|sc|tc|cn|简|繁|中)/i.test(s.name)) || subs[0];
-    if (preferred) {
-      void handleSelectWebDavSubtitle(preferred, true);
+
+    const rawUrl = currentEpisode?.url || '';
+    const sourceId = currentEpisode?.sourceId || currentRoute?.sourceId || '';
+    const matchedSource = sources.find((s) => s.id === sourceId);
+    const isWebDav = Boolean(currentEpisode?.isWebDav || matchedSource?.type === 'webdav');
+
+    if (window.prismApi && isWebDav && sourceId && /^https?:\/\//i.test(rawUrl)) {
+      void window.prismApi.webdav
+        .discoverSubtitles(sourceId, rawUrl)
+        .then((found) => {
+          if (cancelled || !found || found.length === 0) return;
+          setDiscoveredWebDavSubs(found);
+          if (!autoLoaded) {
+            const preferred = pickPreferred(found);
+            if (preferred) {
+              void handleSelectWebDavSubtitle(preferred, false);
+            }
+          }
+        })
+        .catch(() => {
+          // ignore realtime subtitle discovery error
+        });
     }
-  }, [currentEpisode?.id]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentEpisode?.id, currentEpisode?.url]);
 
   // 切换视频内封字幕轨
   const handleSelectEmbeddedSubtitle = useCallback((trackId: string | null) => {
@@ -853,16 +1025,16 @@ export const Player: React.FC = () => {
       autoSize: false,
       autoMini: false,
       screenshot: false,
-      setting: true,
-      playbackRate: true,
+      setting: false,
+      playbackRate: false,
       aspectRatio: false,
-      fullscreen: true,
+      fullscreen: false,
       fullscreenWeb: false,
       pip: false,
       mutex: true,
       theme: '#38bdf8',
       lang: 'zh-cn',
-      hotkey: false, // 由 PrismPlay 统一接管分级快捷键
+      hotkey: false, // 由 PrismPlay 统一接管分级快捷键与原生窗口全屏
       customType: {
         m3u8: (video: HTMLVideoElement, url: string) => {
           if (Hls.isSupported()) {
@@ -908,6 +1080,9 @@ export const Player: React.FC = () => {
     artRef.current = art;
 
     const video = art.video;
+    setIsBuffering(true);
+    setBufferingText(useTranscodeRef.current ? '正在加载高清有声流…' : '正在加载视频…');
+    video.playbackRate = playbackRate;
     applyVideoStyle(video);
     enhancerRef.current.setVolumePercent(video, volumePercent);
     enhancerRef.current.setNightVoiceMode(video, nightVoiceMode);
@@ -970,9 +1145,12 @@ export const Player: React.FC = () => {
         stallTimerRef.current = null;
       }
       setSlowRouteTip(null);
+      setIsBuffering(false);
     };
 
     const startStallTimer = () => {
+      setIsBuffering(true);
+      setBufferingText('正在缓冲…');
       if (stallTimerRef.current || routes.length <= 1) return;
       stallTimerRef.current = window.setTimeout(() => {
         const backup = findFastestBackupRoute();
@@ -983,11 +1161,13 @@ export const Player: React.FC = () => {
     };
 
     const onPlay = () => {
+      setIsPlaying(true);
       void window.prismApi?.power.setBlocker(true);
       enhancerRef.current.resumeIfSuspended();
     };
 
     const onPause = () => {
+      setIsPlaying(false);
       void window.prismApi?.power.setBlocker(false);
       const realT = useTranscodeRef.current
         ? transcodeStartRef.current + (video.currentTime || 0)
@@ -997,6 +1177,23 @@ export const Player: React.FC = () => {
           ? probedDurationRef.current
           : video.duration || 0;
       saveProgressNow(realT, realD);
+    };
+
+    const onProgress = () => {
+      try {
+        if (video.buffered && video.buffered.length > 0) {
+          const end = video.buffered.end(video.buffered.length - 1);
+          setBufferedSec(useTranscodeRef.current ? transcodeStartRef.current + end : end);
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    const onRateChange = () => {
+      if (!rightKeyBoostedRef.current && !mouseBoostedRef.current) {
+        setPlaybackRate(video.playbackRate || 1);
+      }
     };
 
     const onTimeUpdate = () => {
@@ -1068,13 +1265,10 @@ export const Player: React.FC = () => {
     video.addEventListener('canplay', clearStallTimer);
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('progress', onProgress);
+    video.addEventListener('ratechange', onRateChange);
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('ended', onEnded);
-
-    art.on('fullscreen', (state: boolean) => {
-      setIsFullscreen(state);
-      if (!state) setUiIdleHidden(false);
-    });
 
     // 注册系统媒体会话（SMTC）物理按键控制
     if ('mediaSession' in navigator) {
@@ -1117,6 +1311,8 @@ export const Player: React.FC = () => {
       video.removeEventListener('canplay', clearStallTimer);
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('progress', onProgress);
+      video.removeEventListener('ratechange', onRateChange);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('ended', onEnded);
 
@@ -1175,22 +1371,33 @@ export const Player: React.FC = () => {
     });
   }, []);
 
-  // 音量调节（滚轮 + 面板共用）
+  // 音量调节（滚轮 + 面板 + 上下键共用）
   const applyVolumePercent = useCallback(
     (nextPct: number) => {
       const clamped = Math.max(0, Math.min(200, Math.round(nextPct)));
+      if (clamped > 0) {
+        lastNonZeroVolumeRef.current = clamped;
+      }
       setVolumePercent(clamped);
       const video = artRef.current?.video;
       if (video) {
         video.muted = clamped === 0;
         enhancerRef.current.setVolumePercent(video, clamped);
       }
-      flashHud(`音量 ${clamped}%${clamped > 100 ? ' (放大)' : ''}`);
+      flashHud(clamped === 0 ? '已静音' : `音量 ${clamped}%${clamped > 100 ? ' (放大)' : ''}`);
     },
     [flashHud]
   );
 
-  // 分级键盘快捷键系统
+  const handleToggleMute = useCallback(() => {
+    if (volumePercent > 0) {
+      applyVolumePercent(0);
+    } else {
+      applyVolumePercent(lastNonZeroVolumeRef.current || 100);
+    }
+  }, [volumePercent, applyVolumePercent]);
+
+  // 分级键盘快捷键系统（全屏与窗口模式 100% 一致，绝不因快进退全屏）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1206,26 +1413,13 @@ export const Player: React.FC = () => {
 
       if (e.key === ' ') {
         e.preventDefault();
-        if (video.paused) {
-          void video.play();
-          flashHud('继续播放');
-        } else {
-          video.pause();
-          flashHud('已暂停');
-        }
+        handleTogglePlay();
         return;
       }
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        const delta = e.shiftKey ? 30 : 5;
-        if (useTranscodeRef.current) {
-          const nextSec = Math.max(0, transcodeStartRef.current + video.currentTime - delta);
-          void seekTranscodeTo(nextSec);
-        } else {
-          video.currentTime = Math.max(0, video.currentTime - delta);
-        }
-        flashHud(`后退 ${delta} 秒`);
+        stepSeek(e.shiftKey ? -30 : -5);
         return;
       }
 
@@ -1233,13 +1427,7 @@ export const Player: React.FC = () => {
         e.preventDefault();
         if (e.repeat) return;
         if (e.shiftKey) {
-          if (useTranscodeRef.current) {
-            const nextSec = transcodeStartRef.current + video.currentTime + 30;
-            void seekTranscodeTo(nextSec);
-          } else {
-            video.currentTime = Math.min(video.duration || 0, video.currentTime + 30);
-          }
-          flashHud('快进 30 秒');
+          stepSeek(30);
           return;
         }
         // 长按 → 临时倍速，松手恢复；短按则快进 5 秒
@@ -1253,11 +1441,34 @@ export const Player: React.FC = () => {
         return;
       }
 
-      if (e.key === 'f' || e.key === 'F') {
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
-        if (artRef.current) {
-          artRef.current.fullscreen = !artRef.current.fullscreen;
-        }
+        applyVolumePercent(volumePercent + 5);
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        applyVolumePercent(volumePercent - 5);
+        return;
+      }
+
+      if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        handleToggleMute();
+        return;
+      }
+
+      if (e.key === 'c' || e.key === 'C') {
+        e.preventDefault();
+        setActivePopover((prev) => (prev === 'subtitle' ? 'none' : 'subtitle'));
+        resetFullscreenIdle();
+        return;
+      }
+
+      if (e.key === 'f' || e.key === 'F' || (e.key === 'Enter' && !e.altKey && !e.ctrlKey)) {
+        e.preventDefault();
+        void toggleFullscreen();
         return;
       }
 
@@ -1294,8 +1505,12 @@ export const Player: React.FC = () => {
           nextCountdownCancelledRef.current = true;
           setNextCountdown(null);
           flashHud('已取消自动连播');
+        } else if (activePopover !== 'none') {
+          setActivePopover('none');
         } else if (showControlMenu) {
           setShowControlMenu(false);
+        } else if (isFullscreen) {
+          void toggleFullscreen(false);
         }
       }
     };
@@ -1313,12 +1528,7 @@ export const Player: React.FC = () => {
           rightKeyBoostedRef.current = false;
           setIsHoldBoosting(false);
         } else if (!e.shiftKey) {
-          if (useTranscodeRef.current) {
-            void seekTranscodeTo(transcodeStartRef.current + video.currentTime + 5);
-          } else {
-            video.currentTime = Math.min(video.duration || 0, video.currentTime + 5);
-          }
-          flashHud('快进 5 秒');
+          stepSeek(5);
         }
       }
     };
@@ -1335,13 +1545,22 @@ export const Player: React.FC = () => {
     pref.subtitleOffsetSec,
     nextCountdown,
     showControlMenu,
+    activePopover,
+    isFullscreen,
+    volumePercent,
+    handleTogglePlay,
+    handleToggleMute,
+    applyVolumePercent,
+    stepSeek,
+    toggleFullscreen,
+    resetFullscreenIdle,
     captureScreenshot,
     handleSelectRoute,
     updatePref,
     flashHud,
   ]);
 
-  // 鼠标滚轮调音量 + 长按画面临时倍速
+  // 鼠标滚轮调音量 + 长按临时倍速 + 单击播放/暂停 + 双击全屏
   const handleStageWheel = (e: React.WheelEvent) => {
     const step = e.deltaY < 0 ? 5 : -5;
     applyVolumePercent(volumePercent + step);
@@ -1349,9 +1568,11 @@ export const Player: React.FC = () => {
 
   const handleStageMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
-    // 避开底部 Artplayer 控制栏区域
+    if (activePopover !== 'none') {
+      setActivePopover('none');
+    }
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-    if (e.clientY > rect.bottom - 70 || e.clientY < rect.top + 52) return;
+    if (e.clientY > rect.bottom - 92 || e.clientY < rect.top + 56) return;
 
     mouseBoostedRef.current = false;
     mouseHoldTimerRef.current = window.setTimeout(() => {
@@ -1364,7 +1585,7 @@ export const Player: React.FC = () => {
     }, 360);
   };
 
-  const endMouseHoldBoost = () => {
+  const endMouseHoldBoost = (fromMouseUp = false) => {
     if (mouseHoldTimerRef.current) {
       window.clearTimeout(mouseHoldTimerRef.current);
       mouseHoldTimerRef.current = null;
@@ -1373,7 +1594,26 @@ export const Player: React.FC = () => {
       artRef.current.video.playbackRate = savedRateRef.current || 1;
       mouseBoostedRef.current = false;
       setIsHoldBoosting(false);
+      return;
     }
+    if (!fromMouseUp) return;
+  };
+
+  const handleStageClick = (e: React.MouseEvent) => {
+    if (mouseBoostedRef.current) return;
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    if (e.clientY > rect.bottom - 92 || e.clientY < rect.top + 56) return;
+
+    if (clickTimerRef.current) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+      void toggleFullscreen();
+      return;
+    }
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      handleTogglePlay();
+    }, 210);
   };
 
   // 支持直接把本地字幕文件拖入播放画面加载（若可取到路径则走主进程 GBK/GB18030→UTF-8 自动转码）
@@ -1409,6 +1649,16 @@ export const Player: React.FC = () => {
 
   if (!activePlayback) return null;
 
+  const effectiveDuration =
+    useTranscode && probedDuration > 0 ? probedDuration : duration;
+  const controlsVisible =
+    !isMiniMode && (!isFullscreen || !uiIdleHidden || !isPlaying || activePopover !== 'none' || showControlMenu);
+  const subtitleBottomOffset = isMiniMode
+    ? 18
+    : controlsVisible
+    ? Math.max(pref.subtitleBottomPx, 92)
+    : pref.subtitleBottomPx;
+
   const showSkipIntroBtn =
     pref.skipIntroSec > 3 && currentTime > 0 && currentTime < pref.skipIntroSec - 1;
 
@@ -1417,27 +1667,33 @@ export const Player: React.FC = () => {
       {/* 左侧主播放舞台 */}
       <div
         className={`flex-1 relative bg-black flex flex-col overflow-hidden ${
-          isFullscreen && uiIdleHidden ? 'cursor-hidden' : ''
+          isFullscreen && !controlsVisible ? 'cursor-hidden' : ''
         }`}
         onMouseMove={resetFullscreenIdle}
         onWheel={handleStageWheel}
         onMouseDown={handleStageMouseDown}
-        onMouseUp={endMouseHoldBoost}
-        onMouseLeave={endMouseHoldBoost}
+        onMouseUp={() => endMouseHoldBoost(true)}
+        onMouseLeave={() => endMouseHoldBoost(false)}
+        onClick={handleStageClick}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => void handleSubtitleDrop(e)}
       >
-        {/* 顶部悬浮信息栏（非迷你窗模式下显示，全屏静止 2.5s 隐藏） */}
+        {/* 顶部悬浮信息栏（非迷你窗模式下显示，全屏静止 2.5s 自动淡出） */}
         {!isMiniMode && (
           <div
-            className={`absolute top-0 left-0 right-0 z-30 px-4 py-3 bg-gradient-to-b from-black/85 via-black/40 to-transparent flex items-center justify-between gap-3 transition-opacity duration-300 ${
-              isFullscreen && uiIdleHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            className={`absolute top-0 left-0 right-0 z-30 px-4 py-3 bg-gradient-to-b from-black/90 via-black/45 to-transparent flex items-center justify-between gap-3 transition-opacity duration-300 ${
+              controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => {
                   saveProgressNow();
+                  if (isFullscreen) {
+                    void toggleFullscreen(false);
+                  }
                   navigate(-1);
                 }}
                 className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-zinc-100 flex items-center justify-center shrink-0 transition-colors"
@@ -1462,8 +1718,14 @@ export const Player: React.FC = () => {
               </div>
             </div>
 
-            {/* 影院功能快捷工具组 */}
+            {/* 影院功能快捷工具组 + 全屏时钟 */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {isFullscreen && clockText && (
+                <span className="px-2.5 h-8 rounded-lg bg-white/10 text-xs font-mono text-zinc-100 flex items-center tabular-nums mr-1">
+                  {clockText}
+                </span>
+              )}
+
               <button
                 onClick={async () => {
                   const added = await toggleFavorite({
@@ -1573,29 +1835,6 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* 转码模式下的统一精准全局时间轴拖动条（已隐藏原生失真进度条，无双进度条割裂） */}
-        {useTranscode && probedDuration > 0 && !isMiniMode && !uiIdleHidden && (
-          <div className="absolute left-3 right-3 bottom-12 z-30 px-3.5 py-1.5 rounded-full bg-black/75 backdrop-blur-xl border border-white/10 flex items-center gap-3 text-[11px] shadow-xl">
-            <span className="text-sky-300 font-mono tabular-nums shrink-0">
-              {formatDuration(currentTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.floor(probedDuration)}
-              value={Math.min(Math.floor(probedDuration), Math.floor(currentTime))}
-              onChange={(e) => setCurrentTime(Number(e.target.value))}
-              onMouseUp={(e) => void seekTranscodeTo(Number((e.target as HTMLInputElement).value))}
-              onTouchEnd={(e) => void seekTranscodeTo(Number((e.target as HTMLInputElement).value))}
-              title="拖动可精准定位至任意秒数（内置 FFmpeg 实时续流）"
-              className="flex-1 accent-sky-400 cursor-pointer h-1"
-            />
-            <span className="text-zinc-400 font-mono tabular-nums shrink-0">
-              {formatDuration(probedDuration)}
-            </span>
-          </div>
-        )}
-
         {/* 卡顿超过 4 秒主动推线顶部提示条 */}
         {slowRouteTip && (
           <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full glass-panel shadow-glass border border-sky-400/40 flex items-center gap-3 text-xs animate-pulse">
@@ -1614,35 +1853,116 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* Artplayer 视频核心容器 */}
+        {/* Artplayer 纯净视频内核容器（底栏与遮罩全部交由原生影院控制栏接管） */}
         <div
           ref={containerRef}
-          className={`w-full h-full ${
-            useTranscode ? '[&_.art-progress]:!hidden [&_.art-control-time]:!hidden' : ''
-          } ${
-            isFullscreen && uiIdleHidden ? '[&_.art-bottom]:opacity-0 [&_.art-bottom]:pointer-events-none' : ''
-          }`}
+          className="w-full h-full [&_.art-bottom]:!hidden [&_.art-mask]:!hidden [&_.art-loading]:!hidden [&_.art-notice]:!hidden [&_.art-contextmenus]:!hidden"
         />
 
-        {/* 外挂字幕渲染层（支持自定义字号、颜色、底框透明度，并保留在迷你窗模式中） */}
+        {/* 居中毛玻璃缓冲 / 拖动续流加载指示器 */}
+        {isBuffering && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+            <div className="px-5 py-3 rounded-2xl bg-black/70 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-3">
+              <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
+              <span className="text-xs font-medium text-zinc-100">{bufferingText}</span>
+            </div>
+          </div>
+        )}
+
+        {/* 暂停时居中半透明大播放图标（仿 Bilibili / Infuse 视觉反馈） */}
+        {!isPlaying && !isBuffering && !isMiniMode && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+            <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-2xl">
+              <Play className="w-7 h-7 text-white fill-current ml-1" />
+            </div>
+          </div>
+        )}
+
+        {/* 外挂字幕渲染层（全屏下始终可见，并自动避让底部控制栏） */}
         {currentSubtitle && (
           <div
-            className="pointer-events-none absolute left-4 right-4 z-20 flex justify-center text-center"
-            style={{ bottom: `${isMiniMode ? 18 : pref.subtitleBottomPx}px` }}
+            className="pointer-events-none absolute left-6 right-6 z-25 flex justify-center text-center transition-[bottom] duration-200"
+            style={{ bottom: `${subtitleBottomOffset}px` }}
           >
             <div
-              className="px-3.5 py-1 rounded-lg font-medium whitespace-pre-line leading-snug"
+              className="max-w-[88%] px-4 py-1.5 rounded-lg font-medium whitespace-pre-line leading-snug"
               style={{
                 fontSize: `${isMiniMode ? Math.max(13, Math.round(pref.subtitleFontSize * 0.65)) : pref.subtitleFontSize}px`,
                 color: pref.subtitleColor || '#FFFFFF',
                 backgroundColor: `rgba(0, 0, 0, ${pref.subtitleBgOpacity ?? 0.52})`,
                 textShadow:
-                  '0 2px 6px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)',
+                  '0 2px 6px rgba(0,0,0,0.98), 0 0 3px rgba(0,0,0,0.98)',
               }}
             >
               {currentSubtitle}
             </div>
           </div>
+        )}
+
+        {/* 原生统一影院播放控制栏（高对比发光进度条 + 倍速/字幕/音轨/全屏） */}
+        {!isMiniMode && (
+          <PlayerControlBar
+            visible={controlsVisible}
+            isPlaying={isPlaying}
+            currentTime={currentTime}
+            duration={effectiveDuration}
+            bufferedSec={bufferedSec}
+            volumePercent={volumePercent}
+            playbackRate={playbackRate}
+            isFullscreen={isFullscreen}
+            showSidePanel={showSidePanel}
+            hasPrevEpisode={episodeIndex > 0}
+            hasNextEpisode={Boolean(nextEpisode)}
+            aspectRatio={pref.aspectRatio}
+            subtitleName={subtitleName}
+            subtitleOffsetSec={pref.subtitleOffsetSec}
+            webDavSubtitles={allWebDavSubtitles}
+            activeWebDavSubtitleUrl={activeWebDavSubUrl}
+            embeddedSubtitles={embeddedSubtitles}
+            activeEmbeddedSubtitleId={activeEmbeddedSubId}
+            ffmpegSubtitles={ffmpegSubtitles}
+            activeFfmpegSubIndex={activeFfmpegSubIdx}
+            extractingSubIndex={extractingSubIdx}
+            embeddedAudioTracks={embeddedAudioTracks}
+            activeAudioTrackId={activeAudioTrackId}
+            ffmpegAudioTracks={ffmpegAudioTracks}
+            activeFfmpegAudioIndex={activeFfmpegAudioIdx}
+            activePopover={activePopover}
+            onChangePopover={setActivePopover}
+            onTogglePlay={handleTogglePlay}
+            onSeek={seekToAbsolute}
+            onStepSeek={stepSeek}
+            onPrevEpisode={handlePlayPrevEpisode}
+            onNextEpisode={handlePlayNextEpisode}
+            onVolumeChange={applyVolumePercent}
+            onToggleMute={handleToggleMute}
+            onChangePlaybackRate={handleChangePlaybackRate}
+            onCycleAspectRatio={handleCycleAspectRatio}
+            onToggleFullscreen={() => void toggleFullscreen()}
+            onToggleMiniMode={() => void window.prismApi?.window.toggleMiniMode(true)}
+            onToggleSidePanel={() => setShowSidePanel((v) => !v)}
+            onToggleAdvancedMenu={() => setShowControlMenu((v) => !v)}
+            onSelectWebDavSubtitle={(track) => void handleSelectWebDavSubtitle(track, false)}
+            onSelectEmbeddedSubtitle={handleSelectEmbeddedSubtitle}
+            onSelectFfmpegSubtitle={(track) => void handleSelectFfmpegSubtitle(track, false)}
+            onPickLocalSubtitle={() => void handlePickSubtitle()}
+            onClearSubtitle={() => {
+              setSubtitleName(null);
+              setSubtitleEncoding(null);
+              setActiveWebDavSubUrl(null);
+              setActiveFfmpegSubIdx(null);
+              setSubtitleCues([]);
+              setCurrentSubtitle('');
+              handleSelectEmbeddedSubtitle(null);
+            }}
+            onAdjustSubtitleOffset={(delta) => {
+              const nextOffset = Number((pref.subtitleOffsetSec + delta).toFixed(1));
+              updatePref({ subtitleOffsetSec: nextOffset });
+              flashHud(`字幕偏移 ${nextOffset > 0 ? `+${nextOffset}` : nextOffset}s`);
+            }}
+            onSelectAudioTrack={handleSelectAudioTrack}
+            onSelectFfmpegAudio={(idx) => void handleSelectFfmpegAudio(idx)}
+          />
         )}
 
         {/* 长按倍速顶部胶囊提示 */}
@@ -1662,7 +1982,7 @@ export const Player: React.FC = () => {
         )}
 
         {/* 状态微标（夜间人声 / 睡眠定时） */}
-        {!isMiniMode && (nightVoiceMode || sleepMode !== 'off') && !uiIdleHidden && (
+        {!isMiniMode && (nightVoiceMode || sleepMode !== 'off') && controlsVisible && (
           <div className="pointer-events-none absolute top-16 right-4 z-20 flex items-center gap-1.5">
             {nightVoiceMode && (
               <span className="px-2 py-0.5 rounded-full bg-indigo-500/30 border border-indigo-400/40 text-[10px] text-indigo-200 flex items-center gap-1">
@@ -1681,13 +2001,12 @@ export const Player: React.FC = () => {
         {/* 跳过片头浮层按钮 */}
         {showSkipIntroBtn && !isMiniMode && (
           <button
-            onClick={() => {
-              if (artRef.current?.video) {
-                artRef.current.video.currentTime = pref.skipIntroSec;
-                flashHud(`已跳过片头至 ${pref.skipIntroSec}s`);
-              }
+            onClick={(e) => {
+              e.stopPropagation();
+              seekToAbsolute(pref.skipIntroSec);
+              flashHud(`已跳过片头至 ${pref.skipIntroSec}s`);
             }}
-            className="absolute left-5 bottom-20 z-30 px-4 py-2 rounded-xl glass-panel hover:bg-sky-500/30 border border-sky-400/40 text-xs font-medium text-sky-100 flex items-center gap-1.5 transition-all"
+            className="absolute left-5 bottom-24 z-30 px-4 py-2 rounded-xl glass-panel hover:bg-sky-500/30 border border-sky-400/40 text-xs font-medium text-sky-100 flex items-center gap-1.5 transition-all"
           >
             <SkipForward className="w-3.5 h-3.5 text-sky-400" />
             跳过片头
@@ -1696,7 +2015,10 @@ export const Player: React.FC = () => {
 
         {/* 右下角 5 秒连播倒计时提示卡片 */}
         {nextCountdown !== null && nextEpisode && !isMiniMode && (
-          <div className="absolute right-5 bottom-20 z-40 w-72 p-3.5 rounded-xl glass-panel shadow-glass border border-sky-400/35">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-5 bottom-24 z-40 w-72 p-3.5 rounded-xl glass-panel shadow-glass border border-sky-400/35"
+          >
             <div className="text-xs font-semibold text-zinc-100">
               {nextCountdown} 秒后即将播放下一集
             </div>
@@ -1726,75 +2048,86 @@ export const Player: React.FC = () => {
 
         {/* 字幕 / 画质 / 音频增强 / 跳过与睡眠定时悬浮面板 */}
         {!isMiniMode && (
-          <SubtitleVideoMenu
-            open={showControlMenu}
-            onClose={() => setShowControlMenu(false)}
-            pref={pref}
-            onChangePref={updatePref}
-            subtitleName={subtitleName}
-            subtitleEncoding={subtitleEncoding}
-            availableWebDavSubtitles={currentEpisode?.subtitles || []}
-            activeWebDavSubtitleUrl={activeWebDavSubUrl}
-            onSelectWebDavSubtitle={(track) => void handleSelectWebDavSubtitle(track, false)}
-            embeddedSubtitles={embeddedSubtitles}
-            activeEmbeddedSubtitleId={activeEmbeddedSubId}
-            onSelectEmbeddedSubtitle={handleSelectEmbeddedSubtitle}
-            ffmpegSubtitles={ffmpegSubtitles}
-            activeFfmpegSubIndex={activeFfmpegSubIdx}
-            extractingSubIndex={extractingSubIdx}
-            onSelectFfmpegSubtitle={(track) => void handleSelectFfmpegSubtitle(track, false)}
-            onPickSubtitle={() => void handlePickSubtitle()}
-            onClearSubtitle={() => {
-              setSubtitleName(null);
-              setSubtitleEncoding(null);
-              setActiveWebDavSubUrl(null);
-              setActiveFfmpegSubIdx(null);
-              setSubtitleCues([]);
-              setCurrentSubtitle('');
-              handleSelectEmbeddedSubtitle(null);
-            }}
-            embeddedAudioTracks={embeddedAudioTracks}
-            activeAudioTrackId={activeAudioTrackId}
-            onSelectAudioTrack={handleSelectAudioTrack}
-            ffmpegAudioTracks={ffmpegAudioTracks}
-            activeFfmpegAudioIndex={activeFfmpegAudioIdx}
-            onSelectFfmpegAudio={(idx) => void handleSelectFfmpegAudio(idx)}
-            volumePercent={volumePercent}
-            onVolumeChange={applyVolumePercent}
-            nightVoiceMode={nightVoiceMode}
-            onToggleNightVoice={(val) => {
-              setNightVoiceMode(val);
-              if (artRef.current?.video) {
-                enhancerRef.current.setNightVoiceMode(artRef.current.video, val);
-              }
-              flashHud(val ? '夜间人声增强：开' : '夜间人声增强：关');
-            }}
-            sleepMode={sleepMode}
-            sleepRemainSec={sleepRemainSec}
-            onChangeSleepMode={handleChangeSleepMode}
-            currentTime={currentTime}
-            duration={duration}
-            holdSpeed={holdSpeed}
-            onChangeHoldSpeed={setHoldSpeed}
-          />
+          <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+            <SubtitleVideoMenu
+              open={showControlMenu}
+              onClose={() => setShowControlMenu(false)}
+              pref={pref}
+              onChangePref={updatePref}
+              subtitleName={subtitleName}
+              subtitleEncoding={subtitleEncoding}
+              availableWebDavSubtitles={allWebDavSubtitles}
+              activeWebDavSubtitleUrl={activeWebDavSubUrl}
+              onSelectWebDavSubtitle={(track) => void handleSelectWebDavSubtitle(track, false)}
+              embeddedSubtitles={embeddedSubtitles}
+              activeEmbeddedSubtitleId={activeEmbeddedSubId}
+              onSelectEmbeddedSubtitle={handleSelectEmbeddedSubtitle}
+              ffmpegSubtitles={ffmpegSubtitles}
+              activeFfmpegSubIndex={activeFfmpegSubIdx}
+              extractingSubIndex={extractingSubIdx}
+              onSelectFfmpegSubtitle={(track) => void handleSelectFfmpegSubtitle(track, false)}
+              onPickSubtitle={() => void handlePickSubtitle()}
+              onClearSubtitle={() => {
+                setSubtitleName(null);
+                setSubtitleEncoding(null);
+                setActiveWebDavSubUrl(null);
+                setActiveFfmpegSubIdx(null);
+                setSubtitleCues([]);
+                setCurrentSubtitle('');
+                handleSelectEmbeddedSubtitle(null);
+              }}
+              embeddedAudioTracks={embeddedAudioTracks}
+              activeAudioTrackId={activeAudioTrackId}
+              onSelectAudioTrack={handleSelectAudioTrack}
+              ffmpegAudioTracks={ffmpegAudioTracks}
+              activeFfmpegAudioIndex={activeFfmpegAudioIdx}
+              onSelectFfmpegAudio={(idx) => void handleSelectFfmpegAudio(idx)}
+              volumePercent={volumePercent}
+              onVolumeChange={applyVolumePercent}
+              nightVoiceMode={nightVoiceMode}
+              onToggleNightVoice={(val) => {
+                setNightVoiceMode(val);
+                if (artRef.current?.video) {
+                  enhancerRef.current.setNightVoiceMode(artRef.current.video, val);
+                }
+                flashHud(val ? '夜间人声增强：开' : '夜间人声增强：关');
+              }}
+              sleepMode={sleepMode}
+              sleepRemainSec={sleepRemainSec}
+              onChangeSleepMode={handleChangeSleepMode}
+              currentTime={currentTime}
+              duration={effectiveDuration}
+              holdSpeed={holdSpeed}
+              onChangeHoldSpeed={setHoldSpeed}
+            />
+          </div>
         )}
       </div>
 
-      {/* 右侧可折叠「线路与选集」面板 */}
-      {!isMiniMode && (
-        <SourceEpisodePanel
-          open={showSidePanel}
-          onClose={() => setShowSidePanel(false)}
-          routes={routes}
-          routeIndex={routeIndex}
-          episodeIndex={episodeIndex}
-          watchedEpisodes={watchedEpisodes}
-          speedMap={speedMap}
-          testingSpeed={testingSpeed}
-          onRetestSpeed={() => void runSpeedTests(false)}
-          onSelectRoute={handleSelectRoute}
-          onSelectEpisode={handleSelectEpisode}
-        />
+      {/* 右侧可折叠「线路与选集」面板（全屏时以悬浮抽屉覆盖右侧，不挤压画面） */}
+      {!isMiniMode && showSidePanel && (
+        <div
+          className={
+            isFullscreen
+              ? 'fixed right-0 top-0 bottom-0 z-40 shadow-2xl'
+              : 'shrink-0 h-full'
+          }
+          onClick={(e) => e.stopPropagation()}
+        >
+          <SourceEpisodePanel
+            open={showSidePanel}
+            onClose={() => setShowSidePanel(false)}
+            routes={routes}
+            routeIndex={routeIndex}
+            episodeIndex={episodeIndex}
+            watchedEpisodes={watchedEpisodes}
+            speedMap={speedMap}
+            testingSpeed={testingSpeed}
+            onRetestSpeed={() => void runSpeedTests(false)}
+            onSelectRoute={handleSelectRoute}
+            onSelectEpisode={handleSelectEpisode}
+          />
+        </div>
       )}
 
       {/* 局域网 DLNA 投屏弹窗 */}

@@ -12,6 +12,12 @@ const prismApi = {
     getMiniMode: () => ipcRenderer.invoke('window:getMiniMode') as Promise<boolean>,
     setFullScreen: (flag: boolean) =>
       ipcRenderer.invoke('window:setFullScreen', flag) as Promise<boolean>,
+    isFullScreen: () => ipcRenderer.invoke('window:isFullScreen') as Promise<boolean>,
+    onFullScreenChanged: (cb: (isFull: boolean) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, val: boolean) => cb(val);
+      ipcRenderer.on('window:fullScreenChanged', listener);
+      return () => ipcRenderer.removeListener('window:fullScreenChanged', listener);
+    },
     onMaximizedChanged: (cb: (isMax: boolean) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, val: boolean) => cb(val);
       ipcRenderer.on('window:maximizedChanged', listener);
@@ -143,6 +149,8 @@ const prismApi = {
       ipcRenderer.invoke('webdav:getPlayUrl', sourceId, rawUrl),
     fetchSubtitle: (sourceId: string, subtitleUrl: string, name: string, ext: string) =>
       ipcRenderer.invoke('webdav:fetchSubtitle', sourceId, subtitleUrl, name, ext),
+    discoverSubtitles: (sourceId: string, videoRawUrl: string) =>
+      ipcRenderer.invoke('webdav:discoverSubtitles', sourceId, videoRawUrl),
   },
 
   // 截图与本地文件

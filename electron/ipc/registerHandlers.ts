@@ -24,7 +24,11 @@ import {
   pickExternalPlayerExe,
 } from '../services/externalPlayerService';
 import { libraryStoreService } from '../services/libraryStoreService';
-import { listWebDavDirectory, webdavScanner } from '../services/webdavScanner';
+import {
+  discoverWebDavSubtitlesForVideo,
+  listWebDavDirectory,
+  webdavScanner,
+} from '../services/webdavScanner';
 import { webdavProxyService } from '../services/webdavProxyService';
 import { alistManager } from '../services/alistManager';
 import { ffmpegService } from '../services/ffmpegService';
@@ -96,6 +100,10 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     if (!win) return false;
     win.setFullScreen(flag);
     return win.isFullScreen();
+  });
+
+  ipcMain.handle('window:isFullScreen', () => {
+    return controls.getWindow()?.isFullScreen() ?? false;
   });
 
   // ---- 防休眠锁 ----
@@ -373,6 +381,15 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     'webdav:fetchSubtitle',
     async (_e, sourceId: string, subtitleUrl: string, name: string, ext: string) => {
       return webdavProxyService.fetchAndCacheSubtitle(sourceId, subtitleUrl, name, ext);
+    }
+  );
+
+  ipcMain.handle(
+    'webdav:discoverSubtitles',
+    async (_e, sourceId: string, videoRawUrl: string) => {
+      const source = storeService.getSources().find((s) => s.id === sourceId);
+      if (!source || source.type !== 'webdav') return [];
+      return discoverWebDavSubtitlesForVideo(source, videoRawUrl);
     }
   );
 
