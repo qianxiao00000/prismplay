@@ -87,6 +87,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultPlaybackRate: 1,
   autoSkipIntroOutro: false,
   sheetBookmarks: [],
+  resourceSheetUrl: 'https://docs.qq.com/sheet/DYmRQcGJxeUVEZkVL?tab=000001',
+  quarkDefaultDirId: '',
+  quarkDefaultDirPath: '/PrismPlay',
+  baiduDefaultDirPath: '/PrismPlay',
 };
 
 export function libraryItemToMedia(item: LibraryItemWithEpisodes): AggregatedMediaItem {

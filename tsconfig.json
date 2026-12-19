@@ -17,8 +17,9 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@shared/*": ["electron/shared/*"]
     }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "electron/shared", "vite.config.ts"]
 }

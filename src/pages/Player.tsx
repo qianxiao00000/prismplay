@@ -38,10 +38,10 @@ import { AudioEnhancer } from '@/components/player/AudioEnhancer';
 import { SourceEpisodePanel } from '@/components/player/SourceEpisodePanel';
 import {
   EmbeddedTrackInfo,
-  SleepTimerMode,
   SubtitleVideoMenu,
 } from '@/components/player/SubtitleVideoMenu';
 import { DlnaModal } from '@/components/DlnaModal';
+import { usePlayerTimers } from '@/hooks/player/usePlayerTimers';
 
 const DEFAULT_PREF: MediaPreference = {
   mediaKey: '',
@@ -141,10 +141,27 @@ export const Player: React.FC = () => {
   const [volumePercent, setVolumePercent] = useState(100);
   const [nightVoiceMode, setNightVoiceMode] = useState(false);
 
-  // 全屏 2.5s 自动隐藏光标与 UI
+  // 全屏 2.5s 自动隐藏光标与 UI / HUD 提示 / 睡眠定时器
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [uiIdleHidden, setUiIdleHidden] = useState(false);
-  const idleTimerRef = useRef<number | null>(null);
+  const pauseForSleep = useCallback(() => {
+    artRef.current?.video?.pause();
+  }, []);
+  const {
+    hudText,
+    flashHud,
+    uiIdleHidden,
+    setUiIdleHidden,
+    resetFullscreenIdle,
+    sleepMode,
+    setSleepMode,
+    sleepRemainSec,
+    setSleepRemainSec,
+    handleChangeSleepMode,
+  } = usePlayerTimers({
+    isFullscreen,
+    onSleepPause: pauseForSleep,
+    showToast,
+  });
 
   // 长按临时倍速
   const [holdSpeed, setHoldSpeed] = useState<2 | 3>(2);
@@ -155,11 +172,7 @@ export const Player: React.FC = () => {
   const mouseHoldTimerRef = useRef<number | null>(null);
   const mouseBoostedRef = useRef(false);
 
-  // 居中 HUD 提示（音量/快进/字幕微调）
-  const [hudText, setHudText] = useState<string | null>(null);
-  const hudTimerRef = useRef<number | null>(null);
-
-  // 跳过片头浮层 & 5 秒连播倒计时 & 睡眠定时器
+  // 跳过片头浮层 & 5 秒连播倒计时
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -175,8 +188,6 @@ export const Player: React.FC = () => {
   const nextCountdownCancelledRef = useRef(false);
   const preloadedNextUrlRef = useRef<string | null>(null);
 
-  const [sleepMode, setSleepMode] = useState<SleepTimerMode>('off');
-  const [sleepRemainSec, setSleepRemainSec] = useState<number | null>(null);
   const resumeTimeRef = useRef<number>(activePlayback?.resumeTime || 0);
   const hasAutoPickedFastestRef = useRef(false);
 
@@ -195,12 +206,6 @@ export const Player: React.FC = () => {
     const found = history.find((h) => h.mediaKey === activePlayback.mediaKey);
     return found?.watchedEpisodes || [];
   }, [activePlayback, history]);
-
-  const flashHud = useCallback((text: string) => {
-    setHudText(text);
-    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
-    hudTimerRef.current = window.setTimeout(() => setHudText(null), 1300);
-  }, []);
 
   // 如果直接进入播放页但无任务，返回首页
   useEffect(() => {
@@ -1158,38 +1163,6 @@ export const Player: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [nextCountdown, handlePlayNextEpisode]);
 
-  // 睡眠定时器（30 分钟 / 60 分钟倒计时）
-  const handleChangeSleepMode = (mode: SleepTimerMode) => {
-    setSleepMode(mode);
-    if (mode === '30m') {
-      setSleepRemainSec(30 * 60);
-      showToast('已设置 30 分钟后自动暂停', 'info');
-    } else if (mode === '60m') {
-      setSleepRemainSec(60 * 60);
-      showToast('已设置 60 分钟后自动暂停', 'info');
-    } else if (mode === 'episode') {
-      setSleepRemainSec(null);
-      showToast('已设置播完本集后自动暂停', 'info');
-    } else {
-      setSleepRemainSec(null);
-    }
-  };
-
-  useEffect(() => {
-    if (sleepRemainSec === null) return;
-    if (sleepRemainSec <= 0) {
-      artRef.current?.video?.pause();
-      setSleepMode('off');
-      setSleepRemainSec(null);
-      showToast('睡眠定时器已到期，自动暂停播放', 'info');
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setSleepRemainSec((prev) => (prev !== null ? prev - 1 : null));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [sleepRemainSec, showToast]);
-
   // 监听老板键：一键静音并暂停
   useEffect(() => {
     if (!window.prismApi) return;
@@ -1201,24 +1174,6 @@ export const Player: React.FC = () => {
       }
     });
   }, []);
-
-  // 全屏静止 2.5 秒后控制栏与鼠标指针同步隐藏
-  const resetFullscreenIdle = useCallback(() => {
-    setUiIdleHidden(false);
-    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-    if (isFullscreen) {
-      idleTimerRef.current = window.setTimeout(() => {
-        setUiIdleHidden(true);
-      }, 2500);
-    }
-  }, [isFullscreen]);
-
-  useEffect(() => {
-    resetFullscreenIdle();
-    return () => {
-      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-    };
-  }, [isFullscreen, resetFullscreenIdle]);
 
   // 音量调节（滚轮 + 面板共用）
   const applyVolumePercent = useCallback(

@@ -8,9 +8,12 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
+      '@shared': path.resolve(__dirname, 'electron/shared'),
+      'hls.js': path.resolve(__dirname, 'node_modules/hls.js/dist/hls.min.js'),
     },
   },
   build: {
+    target: 'esnext',
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
@@ -19,8 +22,9 @@ export default defineConfig({
       output: {
         manualChunks: {
           'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-          'vendor-player': ['artplayer', 'hls.js'],
-          'vendor-opencc': ['opencc-js'],
+          'vendor-artplayer': ['artplayer'],
+          'vendor-hls': ['hls.js'],
+          'vendor-opencc': ['opencc-js/t2cn'],
         },
       },
     },

@@ -6,7 +6,7 @@ import { useApp } from '@/context/AppContext';
 const PRIMARY_ITEMS = [
   { path: '/', label: '海报墙', icon: Film },
   { path: '/files', label: '云盘', icon: FolderOpen },
-  { path: '/discover', label: '片单', icon: FileSpreadsheet },
+  { path: '/discover', label: '资源库', icon: FileSpreadsheet },
   { path: '/search', label: '搜索', icon: Search },
 ];
 

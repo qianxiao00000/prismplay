@@ -67,16 +67,34 @@ const prismApi = {
     importSources: () => ipcRenderer.invoke('store:importSources'),
   },
 
-  // 多源请求与并发聚合搜索
+  // 数据源测通与分片预加载
   sources: {
-    fetchHome: () => ipcRenderer.invoke('sources:fetchHome'),
-    search: (keyword: string, filterSourceIds?: string[]) =>
-      ipcRenderer.invoke('sources:search', keyword, filterSourceIds),
-    fetchDetail: (sourceId: string, vodId: string) =>
-      ipcRenderer.invoke('sources:fetchDetail', sourceId, vodId),
     test: (source: unknown) => ipcRenderer.invoke('sources:test', source),
-    batchCheck: (sources?: unknown[]) => ipcRenderer.invoke('sources:batchCheck', sources),
     preloadSegment: (url: string) => ipcRenderer.invoke('sources:preloadSegment', url),
+  },
+
+  // 本地化腾讯文档影视资源库
+  resources: {
+    getCatalog: () => ipcRenderer.invoke('resources:getCatalog'),
+    getSyncProgress: () => ipcRenderer.invoke('resources:getSyncProgress'),
+    sync: (customUrl?: string) => ipcRenderer.invoke('resources:sync', customUrl),
+    onSyncProgress: (cb: (progress: unknown) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, progress: unknown) => cb(progress);
+      ipcRenderer.on('resources:syncProgress', listener);
+      return () => ipcRenderer.removeListener('resources:syncProgress', listener);
+    },
+  },
+
+  // 夸克 / 百度网盘原生授权与一键导入
+  cloud: {
+    getAccountStatuses: () => ipcRenderer.invoke('cloud:getAccountStatuses'),
+    login: (provider: 'quark' | 'baidu') => ipcRenderer.invoke('cloud:login', provider),
+    logout: (provider: 'quark' | 'baidu') => ipcRenderer.invoke('cloud:logout', provider),
+    listFolders: (provider: 'quark' | 'baidu', parentIdOrPath?: string) =>
+      ipcRenderer.invoke('cloud:listFolders', provider, parentIdOrPath),
+    inspectShare: (provider: 'quark' | 'baidu', shareUrl: string, passcode?: string) =>
+      ipcRenderer.invoke('cloud:inspectShare', provider, shareUrl, passcode),
+    transfer: (req: unknown) => ipcRenderer.invoke('cloud:transfer', req),
   },
 
   // 线路并发测速

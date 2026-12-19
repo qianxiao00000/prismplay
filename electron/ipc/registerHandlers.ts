@@ -8,8 +8,10 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
-import { aggregateSearch, fetchHomeCatalog } from '../services/searchAggregator';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
+import { tencentSheetService } from '../services/tencentSheetService';
+import { cloudTransferService } from '../services/cloudTransferService';
+import type { CloudProvider, CloudTransferRequest } from '../shared/types';
 import {
   fetchTmdbDetailById,
   scrapeTmdbMetadata,
@@ -218,44 +220,9 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     return { ok: true, sources: merged, addedCount: incoming.length };
   });
 
-  // ---- 片源网络请求、搜索与测速（主进程执行，无 CORS 限制）----
-  ipcMain.handle('sources:fetchHome', async () => {
-    return fetchHomeCatalog(storeService.getSources());
-  });
-
-  ipcMain.handle(
-    'sources:search',
-    async (_e, keyword: string, filterSourceIds?: string[]) => {
-      return aggregateSearch(storeService.getSources(), keyword, filterSourceIds);
-    }
-  );
-
-  ipcMain.handle('sources:fetchDetail', async (_e, sourceId: string, vodId: string) => {
-    const source = storeService.getSources().find((s) => s.id === sourceId);
-    if (!source) return null;
-    return sourceManager.fetchDetail(source, vodId);
-  });
-
+  // ---- 数据源测通、预加载与测速（主进程执行）----
   ipcMain.handle('sources:test', async (_e, source: SourceConfig) => {
     return sourceManager.testSource(source);
-  });
-
-  ipcMain.handle('sources:batchCheck', async (_e, sources?: SourceConfig[]) => {
-    const list = Array.isArray(sources) ? sources : storeService.getSources();
-    const results = await Promise.all(
-      list.map(async (s) => {
-        const res = await sourceManager.testSource(s);
-        return {
-          id: s.id,
-          name: s.name,
-          url: s.url,
-          ok: res.ok,
-          latencyMs: res.latencyMs,
-          message: res.message,
-        };
-      })
-    );
-    return results;
   });
 
   ipcMain.handle('sources:preloadSegment', async (_e, url: string) => {
@@ -265,6 +232,35 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   ipcMain.handle('speed:testRoutes', async (_e, targets: RouteSpeedTarget[]) => {
     return testRoutesSpeed(targets);
   });
+
+  // ---- 本地化腾讯文档资源库同步与查询 ----
+  ipcMain.handle('resources:getCatalog', () => tencentSheetService.getCachedCatalog());
+  ipcMain.handle('resources:getSyncProgress', () => tencentSheetService.getProgress());
+  ipcMain.handle('resources:sync', async (_e, customUrl?: string) => {
+    return tencentSheetService.syncCatalog(controls.getWindow(), customUrl);
+  });
+
+  // ---- 夸克 / 百度网盘原生账号绑定、分享解析、目录浏览与一键转存 ----
+  ipcMain.handle('cloud:getAccountStatuses', () => cloudTransferService.getAllAccountStatuses());
+  ipcMain.handle('cloud:login', (_e, provider: CloudProvider) =>
+    cloudTransferService.loginAccount(controls.getWindow(), provider)
+  );
+  ipcMain.handle('cloud:logout', (_e, provider: CloudProvider) =>
+    cloudTransferService.logoutAccount(provider)
+  );
+  ipcMain.handle(
+    'cloud:listFolders',
+    (_e, provider: CloudProvider, parentIdOrPath?: string) =>
+      cloudTransferService.listPersonalFolders(provider, parentIdOrPath)
+  );
+  ipcMain.handle(
+    'cloud:inspectShare',
+    (_e, provider: CloudProvider, shareUrl: string, passcode?: string) =>
+      cloudTransferService.inspectShare(provider, shareUrl, passcode)
+  );
+  ipcMain.handle('cloud:transfer', (_e, req: CloudTransferRequest) =>
+    cloudTransferService.transferToMyDrive(req)
+  );
 
   // ---- TMDB 元数据刮削与手动重匹配 ----
   ipcMain.handle('tmdb:test', async () => testTmdbConnection());

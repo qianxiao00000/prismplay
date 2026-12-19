@@ -2,139 +2,40 @@ import { app } from 'electron';
 import Store from 'electron-store';
 import fs from 'fs';
 import path from 'path';
+import type {
+  AppSettings,
+  EpisodeItem,
+  FavoriteItem,
+  HistoryItem,
+  MediaPreference,
+  RouteItem,
+  SheetBookmark,
+  SourceConfig,
+  SourceRole,
+  SourceType,
+  StoreSchema,
+} from '../shared/types';
 
-export type SourceType = 'webdav' | 'json_api' | 'm3u';
-
-export type SourceRole = 'main' | 'search_only';
-
-export interface SourceConfig {
-  id: string;
-  name: string;
-  type: SourceType;
-  url: string;
-  enabled: boolean;
-  role?: SourceRole;
-  scanRoots?: string[];
-  username?: string;
-  password?: string;
-  headers?: Record<string, string>;
-  createdAt?: number;
-}
-
-export interface EpisodeItem {
-  id: string;
-  title: string;
-  url: string;
-  episodeNumber: number | null;
-  index: number;
-}
-
-export interface RouteItem {
-  id: string;
-  sourceId: string;
-  sourceName: string;
-  routeName: string;
-  quality?: string;
-  episodes: EpisodeItem[];
-}
-
-export interface HistoryItem {
-  mediaKey: string;
-  title: string;
-  poster?: string;
-  backdropUrl?: string;
-  sourceId: string;
-  sourceName: string;
-  vodId: string;
-  routeId: string;
-  routeName: string;
-  episodeIndex: number;
-  episodeNumber: number | null;
-  episodeTitle: string;
-  streamUrl: string;
-  currentTime: number;
-  duration: number;
-  updatedAt: number;
-  watchedEpisodes: number[];
-  routes?: RouteItem[];
-  type?: string;
-  year?: string;
-  remark?: string;
-}
-
-export interface FavoriteItem {
-  mediaKey: string;
-  title: string;
-  poster?: string;
-  sourceId: string;
-  sourceName: string;
-  vodId: string;
-  type?: string;
-  year?: string;
-  remark?: string;
-  addedAt: number;
-  routes?: RouteItem[];
-}
-
-export interface MediaPreference {
-  mediaKey: string;
-  skipIntroSec: number;
-  skipOutroSec: number;
-  subtitleOffsetSec: number;
-  subtitleFontSize: number;
-  subtitleBottomPx: number;
-  subtitleColor?: string;
-  subtitleBgOpacity?: number;
-  aspectRatio: '16:9' | '21:9' | 'default' | 'fill';
-  brightness: number;
-  contrast: number;
-  saturate: number;
-  preferredRouteId?: string;
-  preferredAudioTrack?: string;
-  preferredAudioIndex?: number;
-  preferredSubtitleName?: string;
-}
-
-export interface SheetBookmark {
-  id: string;
-  name: string;
-  url: string;
-  addedAt: number;
-}
-
-export interface AppSettings {
-  hardwareAcceleration: boolean;
-  tmdbApiKey: string;
-  tmdbApiBaseUrl: string;
-  tmdbImageBaseUrl: string;
-  proxyUrl: string;
-  githubProxyUrl: string;
-  alistExePath: string;
-  alistAutoStart: boolean;
-  externalPlayerPath: string;
-  bossKey: string;
-  minimizeToTray: boolean;
-  customDataDir: string;
-  cacheDir: string;
-  maxCacheSizeGB: number;
-  autoCheckUpdate: boolean;
-  defaultPlaybackRate: number;
-  autoSkipIntroOutro: boolean;
-  sheetBookmarks: SheetBookmark[];
-}
-
-export interface StoreSchema {
-  sources: SourceConfig[];
-  history: HistoryItem[];
-  favorites: FavoriteItem[];
-  searchHistory: string[];
-  mediaPrefs: Record<string, MediaPreference>;
-  settings: AppSettings;
-}
+export type {
+  AppSettings,
+  EpisodeItem,
+  FavoriteItem,
+  HistoryItem,
+  MediaPreference,
+  RouteItem,
+  SheetBookmark,
+  SourceConfig,
+  SourceRole,
+  SourceType,
+  StoreSchema,
+};
 
 interface BootstrapSchema {
   customDataDir: string;
 }
+
+export const DEFAULT_RESOURCE_SHEET_URL =
+  'https://docs.qq.com/sheet/DYmRQcGJxeUVEZkVL?tab=000001';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   hardwareAcceleration: true,
@@ -155,6 +56,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultPlaybackRate: 1,
   autoSkipIntroOutro: false,
   sheetBookmarks: [],
+  resourceSheetUrl: DEFAULT_RESOURCE_SHEET_URL,
+  quarkDefaultDirId: '',
+  quarkDefaultDirPath: '/PrismPlay',
+  baiduDefaultDirPath: '/PrismPlay',
 };
 
 const DEFAULT_DATA: StoreSchema = {

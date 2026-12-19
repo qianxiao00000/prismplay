@@ -1,9 +1,13 @@
 import {
-  AggregatedMediaItem,
-  AggregatedSearchResult,
   AlistRuntimeStatus,
   AppSettings,
   CachedMediaItem,
+  CloudAccountStatus,
+  CloudFolderItem,
+  CloudProvider,
+  CloudShareInspectResult,
+  CloudTransferRequest,
+  CloudTransferResult,
   DetectedProxyItem,
   DlnaDeviceInfo,
   FavoriteItem,
@@ -12,9 +16,10 @@ import {
   LibraryScanProgress,
   MediaPreference,
   MediaProbeResult,
+  ResourceCatalogData,
+  ResourceSyncProgress,
   RouteSpeedResult,
   SourceConfig,
-  SourceHealthCheckItem,
   StoreSchema,
   TmdbMetadata,
   TmdbSearchCandidate,
@@ -71,14 +76,31 @@ export interface PrismApi {
     }>;
   };
   sources: {
-    fetchHome: () => Promise<{ items: AggregatedMediaItem[]; failedCount: number }>;
-    search: (keyword: string, filterSourceIds?: string[]) => Promise<AggregatedSearchResult>;
-    fetchDetail: (sourceId: string, vodId: string) => Promise<AggregatedMediaItem | null>;
     test: (
       source: SourceConfig
     ) => Promise<{ ok: boolean; latencyMs: number; count: number; message: string }>;
-    batchCheck: (sources?: SourceConfig[]) => Promise<SourceHealthCheckItem[]>;
     preloadSegment: (url: string) => Promise<{ ok: boolean }>;
+  };
+  resources: {
+    getCatalog: () => Promise<ResourceCatalogData | null>;
+    getSyncProgress: () => Promise<ResourceSyncProgress>;
+    sync: (customUrl?: string) => Promise<ResourceCatalogData>;
+    onSyncProgress: (cb: (progress: ResourceSyncProgress) => void) => () => void;
+  };
+  cloud: {
+    getAccountStatuses: () => Promise<{ quark: CloudAccountStatus; baidu: CloudAccountStatus }>;
+    login: (provider: CloudProvider) => Promise<CloudAccountStatus>;
+    logout: (provider: CloudProvider) => Promise<CloudAccountStatus>;
+    listFolders: (
+      provider: CloudProvider,
+      parentIdOrPath?: string
+    ) => Promise<{ ok: boolean; folders: CloudFolderItem[]; currentPath: string; message?: string }>;
+    inspectShare: (
+      provider: CloudProvider,
+      shareUrl: string,
+      passcode?: string
+    ) => Promise<CloudShareInspectResult>;
+    transfer: (req: CloudTransferRequest) => Promise<CloudTransferResult>;
   };
   speed: {
     testRoutes: (
@@ -216,20 +238,6 @@ export interface PrismApi {
 declare global {
   interface Window {
     prismApi?: PrismApi;
-  }
-
-  namespace JSX {
-    interface IntrinsicElements {
-      webview: React.DetailedHTMLProps<
-        React.HTMLAttributes<HTMLElement> & {
-          src?: string;
-          partition?: string;
-          allowpopups?: boolean;
-          useragent?: string;
-        },
-        HTMLElement
-      >;
-    }
   }
 }
 

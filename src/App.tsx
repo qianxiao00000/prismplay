@@ -14,7 +14,7 @@ import { Player } from '@/pages/Player';
 import { Library } from '@/pages/Library';
 import { Settings } from '@/pages/Settings';
 import { FileBrowser } from '@/pages/FileBrowser';
-import { Discover } from '@/pages/Discover';
+import { ResourceCatalog } from '@/pages/ResourceCatalog';
 
 const AppShell: React.FC = () => {
   const { setShowShortcuts, playLocalOrUrl, toast, showToast } = useApp();
@@ -98,7 +98,8 @@ const AppShell: React.FC = () => {
             <Route path="/favorites" element={<Library mode="favorites" />} />
             <Route path="/history" element={<Library mode="history" />} />
             <Route path="/files" element={<FileBrowser />} />
-            <Route path="/discover" element={<Discover />} />
+            <Route path="/discover" element={<ResourceCatalog />} />
+            <Route path="/resources" element={<ResourceCatalog />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

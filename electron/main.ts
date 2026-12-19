@@ -203,11 +203,23 @@ function createWindow() {
       nodeIntegration: false,
       webSecurity: false,
       sandbox: false,
-      webviewTag: true,
+      webviewTag: false,
     },
   };
 
   mainWindow = new BrowserWindow(windowOptions);
+
+  // 安全边界：禁止主渲染窗口被意外打开新窗口或跳转到不可信外部域名
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    const isAllowed =
+      targetUrl.startsWith('file://') ||
+      (devUrl ? targetUrl.startsWith(devUrl) : false);
+    if (!isAllowed) {
+      event.preventDefault();
+    }
+  });
 
   // Windows 11 尝试开启亚克力深色材质（不支持时静默回退至深色半透明底色）
   if (process.platform === 'win32') {
@@ -270,18 +282,6 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    // 拦截片单工作台 <webview> 内点击链接触发的新窗口，自动在当前 webview 内平滑打开（方便从腾讯文档直达夸克/百度网盘转存）
-    app.on('web-contents-created', (_event, contents) => {
-      if (contents.getType() === 'webview') {
-        contents.setWindowOpenHandler(({ url }) => {
-          if (url && /^https?:\/\//i.test(url)) {
-            void contents.loadURL(url);
-          }
-          return { action: 'deny' };
-        });
-      }
-    });
-
     const bootSettings = storeService.getSettings();
     await applyElectronProxy(bootSettings.proxyUrl);
     await webdavProxyService.ensureStarted();
