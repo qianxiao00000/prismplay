@@ -24,7 +24,9 @@ import {
 import { useApp } from '@/context/AppContext';
 import {
   ExternalSubtitleTrack,
+  MediaChapter,
   MediaPreference,
+  OnlineSubtitleCandidate,
   ProbedAudioTrack,
   ProbedSubtitleTrack,
   QuarkPlayVariant,
@@ -32,6 +34,7 @@ import {
 } from '@/types/media';
 import { formatDuration } from '@/utils/format';
 import { alignEpisodeIndex } from '@/utils/episodeAlign';
+import { extractAmbientColor } from '@/utils/colorExtract';
 import {
   getActiveSubtitleText,
   parseSubtitleText,
@@ -66,6 +69,7 @@ export const Player: React.FC = () => {
   const {
     activePlayback,
     setActivePlayback,
+    settings,
     sources,
     history,
     favorites,
@@ -121,6 +125,21 @@ export const Player: React.FC = () => {
   const [activeWebDavSubUrl, setActiveWebDavSubUrl] = useState<string | null>(null);
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
   const [currentSubtitle, setCurrentSubtitle] = useState('');
+  // P1 双语双字幕副轨状态
+  const [secondarySubtitleName, setSecondarySubtitleName] = useState<string | null>(null);
+  const [secondarySubtitleCues, setSecondarySubtitleCues] = useState<SubtitleCue[]>([]);
+  const [currentSecondarySubtitle, setCurrentSecondarySubtitle] = useState('');
+  // P1 MKV 章节与 A-B 片段循环状态
+  const [mediaChapters, setMediaChapters] = useState<MediaChapter[]>([]);
+  const [abLoop, setAbLoop] = useState<{ a: number | null; b: number | null }>({
+    a: null,
+    b: null,
+  });
+  // P3 播放页柔和环境流光主色调
+  const [ambientRgb, setAmbientRgb] = useState('56, 130, 185');
+  const autoWatchedMarkedRef = useRef<string | null>(null);
+  const secondarySubtitleCuesRef = useRef<SubtitleCue[]>([]);
+  const abLoopRef = useRef<{ a: number | null; b: number | null }>({ a: null, b: null });
   const [embeddedSubtitles, setEmbeddedSubtitles] = useState<EmbeddedTrackInfo[]>([]);
   const [activeEmbeddedSubId, setActiveEmbeddedSubId] = useState<string | null>(null);
   const [embeddedAudioTracks, setEmbeddedAudioTracks] = useState<EmbeddedTrackInfo[]>([]);
@@ -156,8 +175,22 @@ export const Player: React.FC = () => {
     subtitleCuesRef.current = subtitleCues;
   }, [subtitleCues]);
   useEffect(() => {
+    secondarySubtitleCuesRef.current = secondarySubtitleCues;
+  }, [secondarySubtitleCues]);
+  useEffect(() => {
+    abLoopRef.current = abLoop;
+  }, [abLoop]);
+  useEffect(() => {
     subtitleOffsetRef.current = pref.subtitleOffsetSec;
   }, [pref.subtitleOffsetSec]);
+
+  // 提取当前影片海报氛围色（用于窗口模式柔和环境流光）
+  useEffect(() => {
+    if (!activePlayback) return;
+    void extractAmbientColor(activePlayback.poster, activePlayback.title).then((rgb) =>
+      setAmbientRgb(rgb)
+    );
+  }, [activePlayback?.poster, activePlayback?.title]);
 
   // 音频增强
   const [volumePercent, setVolumePercent] = useState(100);
@@ -249,14 +282,21 @@ export const Player: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // 字幕轨切换、时间轴偏移微调或暂停状态下，立即刷新当前画面字幕（修复异步加载字幕后的闭包滞后）
+  // 字幕轨切换、时间轴偏移微调或暂停状态下，立即刷新主/副双字幕画面
   useEffect(() => {
     if (subtitleCues.length > 0) {
       setCurrentSubtitle(getActiveSubtitleText(subtitleCues, currentTime, pref.subtitleOffsetSec));
     } else {
       setCurrentSubtitle('');
     }
-  }, [subtitleCues, currentTime, pref.subtitleOffsetSec]);
+    if (secondarySubtitleCues.length > 0) {
+      setCurrentSecondarySubtitle(
+        getActiveSubtitleText(secondarySubtitleCues, currentTime, pref.subtitleOffsetSec)
+      );
+    } else {
+      setCurrentSecondarySubtitle('');
+    }
+  }, [subtitleCues, secondarySubtitleCues, currentTime, pref.subtitleOffsetSec]);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
   const nextCountdownCancelledRef = useRef(false);
   const preloadedNextUrlRef = useRef<string | null>(null);
@@ -744,6 +784,8 @@ export const Player: React.FC = () => {
 
     setFfmpegAudioTracks([]);
     setFfmpegSubtitles([]);
+    setMediaChapters([]);
+    setAbLoop({ a: null, b: null });
     setActiveFfmpegAudioIdx(0);
     setActiveFfmpegSubIdx(null);
     setProbedDuration(0);
@@ -763,13 +805,65 @@ export const Player: React.FC = () => {
 
       const startAt = resumeTimeRef.current > 2 ? resumeTimeRef.current : 0;
 
-      if (isLegacyContainer) {
+      // P0 夸克源优先极速流秒开：当设置开启且已绑定夸克账号时，直接优先拉取夸克官方 HLS 流畅流
+      const combinedQuarkCheck = `${currentRoute?.sourceName || ''} ${rawUrl}`.toLowerCase();
+      const looksQuark =
+        isWebDav &&
+        /^https?:\/\//i.test(rawUrl) &&
+        (combinedQuarkCheck.includes('夸克') || combinedQuarkCheck.includes('quark'));
+
+      if (looksQuark && settings.quarkPreferFastStream !== false) {
+        try {
+          setLoadingQuarkFast(true);
+          const fastRes = await window.prismApi.cloud.getQuarkFastStream(rawUrl);
+          if (!cancelled && fastRes.ok && fastRes.variants.length > 0) {
+            setQuarkFastVariants(fastRes.variants);
+            const preferred =
+              fastRes.variants.find((v) => v.resolution === '4k') ||
+              fastRes.variants.find((v) => v.resolution === 'super') ||
+              fastRes.variants.find((v) => v.resolution === 'high') ||
+              fastRes.variants[0];
+            if (preferred) {
+              setUseTranscode(false);
+              setTranscodeStartSec(0);
+              setActiveQuarkVariant(preferred);
+              setResolvedPlayUrl(preferred.proxyUrl);
+              setLoadingQuarkFast(false);
+              return;
+            }
+          }
+        } catch {
+          // 自动无感回退 WebDAV 原盘
+        } finally {
+          if (!cancelled) setLoadingQuarkFast(false);
+        }
+      }
+
+      // P0 优先毫秒级读取详情页已预热/磁盘缓存的探测结果，避免起播 2 秒后二次黑屏重载
+      const cachedProbe = await window.prismApi.ffmpeg
+        .getCachedProbe(sourceId, rawUrl)
+        .catch(() => null);
+      if (cancelled) return;
+
+      if (cachedProbe?.available) {
+        if (cachedProbe.durationSec > 0) setProbedDuration(cachedProbe.durationSec);
+        setFfmpegAudioTracks(cachedProbe.audioTracks || []);
+        setFfmpegSubtitles(cachedProbe.subtitleTracks || []);
+        setMediaChapters(cachedProbe.chapters || []);
+      }
+
+      const shouldStartTranscodeDirectly = Boolean(
+        isLegacyContainer || (cachedProbe?.available && cachedProbe.needsAudioTranscode)
+      );
+
+      if (shouldStartTranscodeDirectly) {
+        const transStart = startAt < 8 ? 0 : startAt;
         setUseTranscode(true);
-        setTranscodeStartSec(startAt);
+        setTranscodeStartSec(transStart);
         const transcodeUrl = await window.prismApi.ffmpeg.getTranscodeUrl(
           sourceId,
           rawUrl,
-          startAt,
+          transStart,
           0
         );
         if (!cancelled) setResolvedPlayUrl(transcodeUrl);
@@ -784,8 +878,13 @@ export const Player: React.FC = () => {
         setResolvedPlayUrl(rawUrl);
       }
 
+      // 若已命中持久化探测缓存，直接结束，不再额外消耗一条网盘连接
+      if (cachedProbe?.available) {
+        return;
+      }
+
       try {
-        // 先让主视频流独占 100% 带宽完成首帧出画，2.2 秒后再轻量探测音轨/时长
+        // 未命中缓存时先让主视频流独占带宽出首帧，2.2 秒后再轻量探测并持久化缓存
         await new Promise((r) => setTimeout(r, 2200));
         if (cancelled) return;
         const probe = await window.prismApi.ffmpeg.probe(sourceId, rawUrl);
@@ -794,10 +893,10 @@ export const Player: React.FC = () => {
         if (probe.durationSec > 0) setProbedDuration(probe.durationSec);
         setFfmpegAudioTracks(probe.audioTracks || []);
         setFfmpegSubtitles(probe.subtitleTracks || []);
+        setMediaChapters(probe.chapters || []);
 
         if (!isLegacyContainer && probe.needsAudioTranscode) {
           const rawCurT = artRef.current?.video?.currentTime || startAt;
-          // 若仍在片头前 8 秒内，直接从 0s 启动转码，避免关键帧回退造成字幕与进度偏移
           const curT = rawCurT < 8 ? 0 : rawCurT;
           setUseTranscode(true);
           setTranscodeStartSec(curT);
@@ -813,7 +912,6 @@ export const Player: React.FC = () => {
           }
         }
 
-        // 仅对本地文件自动抽取内封字幕；远程网盘大文件不自动全片抽字幕（避免拖垮网盘播放带宽）
         const hasExternalSubs = Boolean(currentEpisode?.subtitles?.length);
         const textSubs = (probe.subtitleTracks || []).filter((s) => s.textBased);
         const isRemoteStream = /^https?:\/\//i.test(rawUrl);
@@ -834,7 +932,7 @@ export const Player: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, sources]);
+  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, settings.quarkPreferFastStream, sources]);
 
   // 方案 A：切换夸克官方云端极速流畅流 (m3u8) 或切回原盘直连
   const isQuarkSource = useMemo(() => {
@@ -1085,29 +1183,133 @@ export const Player: React.FC = () => {
     showToast(`已加载外挂字幕：${res.name}（共 ${cues.length} 条）`, 'success');
   }, [updatePref, showToast]);
 
-  // 应用画面比例与画质滤镜到 video 元素
+  // 应用画面比例、HDR 鲜艳补偿、旋转/镜像与画质滤镜到 video 元素
   const applyVideoStyle = useCallback(
     (video?: HTMLVideoElement | null) => {
       const el = video || artRef.current?.video;
       if (!el) return;
-      el.style.filter = `brightness(${pref.brightness}%) contrast(${pref.contrast}%) saturate(${pref.saturate}%)`;
+      const b = pref.hdrBoost ? Math.min(180, Math.round(pref.brightness * 1.06)) : pref.brightness;
+      const c = pref.hdrBoost ? Math.min(180, Math.round(pref.contrast * 1.18)) : pref.contrast;
+      const s = pref.hdrBoost ? Math.min(200, Math.round(pref.saturate * 1.28)) : pref.saturate;
+      el.style.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)`;
+
+      const transforms: string[] = [];
       if (pref.aspectRatio === '21:9') {
-        // 21:9 影院去黑边裁切放大
         el.style.objectFit = 'cover';
-        el.style.transform = 'scale(1.32)';
+        transforms.push('scale(1.32)');
       } else if (pref.aspectRatio === 'fill') {
         el.style.objectFit = 'cover';
-        el.style.transform = 'none';
       } else if (pref.aspectRatio === '16:9') {
         el.style.objectFit = 'fill';
-        el.style.transform = 'none';
       } else {
         el.style.objectFit = 'contain';
-        el.style.transform = 'none';
+      }
+      if (pref.rotationDeg) {
+        transforms.push(`rotate(${pref.rotationDeg}deg)`);
+      }
+      if (pref.mirrorX) {
+        transforms.push('scaleX(-1)');
+      }
+      el.style.transform = transforms.length > 0 ? transforms.join(' ') : 'none';
+    },
+    [
+      pref.aspectRatio,
+      pref.brightness,
+      pref.contrast,
+      pref.saturate,
+      pref.hdrBoost,
+      pref.rotationDeg,
+      pref.mirrorX,
+    ]
+  );
+
+  // 挂载云盘外挂字幕为双语副字幕（主副同屏）
+  const handleSelectSecondaryWebDavSubtitle = useCallback(
+    async (track: ExternalSubtitleTrack) => {
+      if (!window.prismApi) return;
+      const res = await window.prismApi.webdav.fetchSubtitle(
+        track.sourceId,
+        track.url,
+        track.name,
+        track.ext,
+        false
+      );
+      if (res.ok && res.content) {
+        const cues = parseSubtitleText(res.content, res.ext);
+        if (cues.length > 0) {
+          setSecondarySubtitleName(res.name);
+          setSecondarySubtitleCues(cues);
+          showToast(`已开启双语副字幕：${res.name}`, 'success');
+          return;
+        }
+      }
+      showToast('副字幕加载失败或为空', 'warning');
+    },
+    [showToast]
+  );
+
+  // P1 挂载云端在线搜索到的字幕（主字幕或双语副字幕）
+  const handleMountOnlineSubtitle = useCallback(
+    async (candidate: OnlineSubtitleCandidate, slot: 'primary' | 'secondary') => {
+      if (!window.prismApi) return;
+      const res = await window.prismApi.subtitles.downloadOnline(
+        candidate.downloadUrl,
+        candidate.name,
+        candidate.ext
+      );
+      if (!res.ok || !res.content) {
+        showToast(res.message || '下载云端字幕失败', 'warning');
+        return;
+      }
+      const cues = parseSubtitleText(res.content, res.ext);
+      if (cues.length === 0) {
+        showToast('该云端字幕文件解析为空，请尝试下一条', 'warning');
+        return;
+      }
+      if (slot === 'secondary') {
+        setSecondarySubtitleName(res.name);
+        setSecondarySubtitleCues(cues);
+        showToast(`已挂载云端副字幕：${res.name}（${cues.length} 条）`, 'success');
+      } else {
+        setSubtitleName(`云端 · ${res.name}`);
+        setSubtitleEncoding(res.encoding || 'utf-8');
+        setActiveWebDavSubUrl(null);
+        setActiveEmbeddedSubId(null);
+        setActiveFfmpegSubIdx(null);
+        setActiveSubLocalPath(res.cachedPath);
+        setSubtitleCues(cues);
+        showToast(`已挂载云端字幕：${res.name}（${cues.length} 条）`, 'success');
       }
     },
-    [pref.aspectRatio, pref.brightness, pref.contrast, pref.saturate]
+    [showToast]
   );
+
+  // 逐帧步进（, 上一帧 / . 下一帧）
+  const handleStepFrame = useCallback(
+    (dir: -1 | 1) => {
+      const video = artRef.current?.video;
+      if (!video) return;
+      video.pause();
+      const frameSec = 1 / 24;
+      const nextT = Math.max(0, (video.currentTime || 0) + dir * frameSec);
+      video.currentTime = nextT;
+      setCurrentTime(useTranscodeRef.current ? transcodeStartRef.current + nextT : nextT);
+      flashHud(dir > 0 ? '前进 1 帧 (.)' : '后退 1 帧 (,)');
+    },
+    [flashHud]
+  );
+
+  // P3 窗口自适应视频原生比例（消除上下黑边）
+  const handleFitWindowAspect = useCallback(() => {
+    const video = artRef.current?.video;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      showToast('画面尚未就绪，暂无法计算片源比例', 'info');
+      return;
+    }
+    const ratio = video.videoWidth / video.videoHeight;
+    void window.prismApi?.window.fitVideoAspect(ratio);
+    flashHud(`窗口已贴合 ${video.videoWidth}×${video.videoHeight} 比例`);
+  }, [flashHud, showToast]);
 
   useEffect(() => {
     applyVideoStyle();
@@ -1320,23 +1522,56 @@ export const Player: React.FC = () => {
       setCurrentTime(ct);
       setDuration(dur);
 
-      // 实时渲染外挂/内封字幕（读取最新 Ref，避免事件监听闭包持有空数组）
+      // 实时渲染主/副双字幕（读取最新 Ref，避免事件监听闭包持有空数组）
       const activeCues = subtitleCuesRef.current;
       if (activeCues.length > 0) {
         setCurrentSubtitle(getActiveSubtitleText(activeCues, ct, subtitleOffsetRef.current));
       } else {
         setCurrentSubtitle('');
       }
+      const secCues = secondarySubtitleCuesRef.current;
+      if (secCues.length > 0) {
+        setCurrentSecondarySubtitle(getActiveSubtitleText(secCues, ct, subtitleOffsetRef.current));
+      } else {
+        setCurrentSecondarySubtitle('');
+      }
 
-      // 最后 30 秒后台静默预加载下一集首个分片
+      // P1 A-B 片段循环：到达 B 点自动无缝跳回 A 点
+      const loop = abLoopRef.current;
+      if (loop.a !== null && loop.b !== null && loop.b > loop.a + 0.5 && ct >= loop.b) {
+        if (useTranscodeRef.current) {
+          void seekTranscodeTo(loop.a);
+        } else {
+          video.currentTime = loop.a;
+        }
+        return;
+      }
+
+      // P2 进度 >= 90% 自动将海报墙影片标记为已看
+      if (
+        activePlayback?.mediaKey &&
+        dur > 120 &&
+        ct / dur >= 0.9 &&
+        autoWatchedMarkedRef.current !== activePlayback.mediaKey
+      ) {
+        autoWatchedMarkedRef.current = activePlayback.mediaKey;
+        void window.prismApi?.library.setWatched([activePlayback.mediaKey], true);
+      }
+
+      // P0 剧集最后 90 秒后台预热下一集（302 直链 + 前 2MB 热区 + 音轨缓存）
       if (
         nextEpisode &&
-        dur > 60 &&
-        dur - ct <= 30 &&
+        dur > 120 &&
+        dur - ct <= 90 &&
         preloadedNextUrlRef.current !== nextEpisode.url
       ) {
         preloadedNextUrlRef.current = nextEpisode.url;
-        void window.prismApi?.sources.preloadSegment(nextEpisode.url);
+        const nextSourceId = nextEpisode.sourceId || currentRoute?.sourceId || '';
+        if (nextEpisode.isWebDav && nextSourceId && /^https?:\/\//i.test(nextEpisode.url)) {
+          void window.prismApi?.webdav.warmUp(nextSourceId, nextEpisode.url).catch(() => {});
+        } else {
+          void window.prismApi?.sources.preloadSegment(nextEpisode.url);
+        }
       }
 
       // 临近片尾（按剧集记忆 skipOutroSec）触发 5 秒连播倒计时
@@ -1620,6 +1855,18 @@ export const Player: React.FC = () => {
         return;
       }
 
+      if (e.key === ',') {
+        e.preventDefault();
+        handleStepFrame(-1);
+        return;
+      }
+
+      if (e.key === '.') {
+        e.preventDefault();
+        handleStepFrame(1);
+        return;
+      }
+
       if (e.key === 'Escape') {
         if (nextCountdown !== null) {
           nextCountdownCancelledRef.current = true;
@@ -1678,6 +1925,7 @@ export const Player: React.FC = () => {
     handleSelectRoute,
     updatePref,
     flashHud,
+    handleStepFrame,
   ]);
 
   // 鼠标滚轮调音量 + 长按临时倍速 + 单击播放/暂停 + 双击全屏
@@ -1789,8 +2037,10 @@ export const Player: React.FC = () => {
 
   const effectiveDuration =
     useTranscode && probedDuration > 0 ? probedDuration : duration;
+  // P1 修复：窗口模式与全屏模式一致，播放时静止 2.5s 自动隐藏顶栏与底栏，仅在移动鼠标/暂停/打开浮层时显现
   const controlsVisible =
-    !isMiniMode && (!isFullscreen || !uiIdleHidden || !isPlaying || activePopover !== 'none' || showControlMenu);
+    !isMiniMode &&
+    (!uiIdleHidden || !isPlaying || activePopover !== 'none' || showControlMenu || showQuarkQualityMenu);
   const subtitleBottomOffset = isMiniMode
     ? 18
     : controlsVisible
@@ -2076,10 +2326,20 @@ export const Player: React.FC = () => {
           </div>
         )}
 
+        {/* P3 窗口模式柔和环境流光（Ambient Glow，根据海报主色调投射影院暗色氛围光） */}
+        {!isMiniMode && !isFullscreen && settings.ambientGlowEnabled !== false && (
+          <div
+            className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-700"
+            style={{
+              background: `radial-gradient(ellipse 80% 65% at 50% 50%, rgba(${ambientRgb}, 0.22), rgba(0,0,0,0) 72%)`,
+            }}
+          />
+        )}
+
         {/* Artplayer 纯净视频内核容器（禁用内部点击/双击劫持，全部鼠标与全屏交互由外层舞台独占处理） */}
         <div
           ref={containerRef}
-          className="pointer-events-none w-full h-full [&_.art-bottom]:!hidden [&_.art-mask]:!hidden [&_.art-loading]:!hidden [&_.art-notice]:!hidden [&_.art-contextmenus]:!hidden"
+          className="pointer-events-none relative z-[1] w-full h-full [&_.art-bottom]:!hidden [&_.art-mask]:!hidden [&_.art-loading]:!hidden [&_.art-notice]:!hidden [&_.art-contextmenus]:!hidden"
         />
 
         {/* 居中毛玻璃缓冲 / 拖动续流加载指示器 */}
@@ -2101,24 +2361,41 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* 外挂字幕渲染层（z-[60] 始终位于 Artplayer 全部内置层之上，全屏下始终可见并自动避让底部控制栏） */}
-        {currentSubtitle && (
+        {/* 外挂/云端/内封双语双字幕渲染层（z-[60] 始终位于 Artplayer 全部内置层之上，支持主副双字幕同屏） */}
+        {(currentSubtitle || currentSecondarySubtitle) && (
           <div
-            className="pointer-events-none absolute left-6 right-6 z-[60] flex justify-center text-center transition-[bottom] duration-200"
+            className="pointer-events-none absolute left-6 right-6 z-[60] flex flex-col items-center gap-1.5 text-center transition-[bottom] duration-200"
             style={{ bottom: `${subtitleBottomOffset}px` }}
           >
-            <div
-              className="max-w-[88%] px-4 py-1.5 rounded-lg font-medium whitespace-pre-line leading-snug"
-              style={{
-                fontSize: `${isMiniMode ? Math.max(13, Math.round(pref.subtitleFontSize * 0.65)) : pref.subtitleFontSize}px`,
-                color: pref.subtitleColor || '#FFFFFF',
-                backgroundColor: `rgba(0, 0, 0, ${pref.subtitleBgOpacity ?? 0.52})`,
-                textShadow:
-                  '0 2px 6px rgba(0,0,0,0.98), 0 0 3px rgba(0,0,0,0.98)',
-              }}
-            >
-              {currentSubtitle}
-            </div>
+            {currentSecondarySubtitle && (
+              <div
+                className="max-w-[84%] px-3.5 py-1 rounded-lg font-normal whitespace-pre-line leading-snug text-zinc-200/95"
+                style={{
+                  fontSize: `${Math.max(
+                    12,
+                    Math.round((isMiniMode ? pref.subtitleFontSize * 0.55 : pref.subtitleFontSize) * 0.78)
+                  )}px`,
+                  backgroundColor: `rgba(0, 0, 0, ${Math.min(0.65, (pref.subtitleBgOpacity ?? 0.52) * 0.85)})`,
+                  textShadow: '0 2px 6px rgba(0,0,0,0.98), 0 0 3px rgba(0,0,0,0.98)',
+                }}
+              >
+                {currentSecondarySubtitle}
+              </div>
+            )}
+            {currentSubtitle && (
+              <div
+                className="max-w-[88%] px-4 py-1.5 rounded-lg font-medium whitespace-pre-line leading-snug"
+                style={{
+                  fontSize: `${isMiniMode ? Math.max(13, Math.round(pref.subtitleFontSize * 0.65)) : pref.subtitleFontSize}px`,
+                  color: pref.subtitleColor || '#FFFFFF',
+                  backgroundColor: `rgba(0, 0, 0, ${pref.subtitleBgOpacity ?? 0.52})`,
+                  textShadow:
+                    '0 2px 6px rgba(0,0,0,0.98), 0 0 3px rgba(0,0,0,0.98)',
+                }}
+              >
+                {currentSubtitle}
+              </div>
+            )}
           </div>
         )}
 
@@ -2137,7 +2414,12 @@ export const Player: React.FC = () => {
             hasPrevEpisode={episodeIndex > 0}
             hasNextEpisode={Boolean(nextEpisode)}
             aspectRatio={pref.aspectRatio}
+            mediaTitle={activePlayback.title}
+            chapters={mediaChapters}
+            abLoop={abLoop}
             subtitleName={subtitleName}
+            secondarySubtitleName={secondarySubtitleName}
+            subtitlePreset={pref.subtitlePreset}
             subtitleOffsetSec={pref.subtitleOffsetSec}
             subtitleFontSize={pref.subtitleFontSize}
             subtitleBottomPx={pref.subtitleBottomPx}
@@ -2170,6 +2452,13 @@ export const Player: React.FC = () => {
             onToggleSidePanel={() => setShowSidePanel((v) => !v)}
             onToggleAdvancedMenu={() => setShowControlMenu((v) => !v)}
             onSelectWebDavSubtitle={(track) => void handleSelectWebDavSubtitle(track, false)}
+            onSelectSecondaryWebDavSubtitle={(track) => void handleSelectSecondaryWebDavSubtitle(track)}
+            onMountOnlineSubtitle={handleMountOnlineSubtitle}
+            onClearSecondarySubtitle={() => {
+              setSecondarySubtitleName(null);
+              setSecondarySubtitleCues([]);
+              setCurrentSecondarySubtitle('');
+            }}
             onSelectEmbeddedSubtitle={handleSelectEmbeddedSubtitle}
             onSelectFfmpegSubtitle={(track) => void handleSelectFfmpegSubtitle(track, false)}
             onPickLocalSubtitle={() => void handlePickSubtitle()}
@@ -2327,6 +2616,21 @@ export const Player: React.FC = () => {
               duration={effectiveDuration}
               holdSpeed={holdSpeed}
               onChangeHoldSpeed={setHoldSpeed}
+              abLoop={abLoop}
+              onSetAbLoopA={() => {
+                setAbLoop((prev) => ({ ...prev, a: currentTime }));
+                flashHud(`已设循环起点 A：${formatDuration(currentTime)}`);
+              }}
+              onSetAbLoopB={() => {
+                setAbLoop((prev) => ({ a: prev.a ?? Math.max(0, currentTime - 10), b: currentTime }));
+                flashHud(`已开启 A-B 循环至 ${formatDuration(currentTime)}`);
+              }}
+              onClearAbLoop={() => {
+                setAbLoop({ a: null, b: null });
+                flashHud('已清除 A-B 片段循环');
+              }}
+              onStepFrame={handleStepFrame}
+              onFitWindowAspect={handleFitWindowAspect}
             />
           </div>
         )}

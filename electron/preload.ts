@@ -14,6 +14,8 @@ const prismApi = {
       ipcRenderer.invoke('window:setFullScreen', flag) as Promise<boolean>,
     toggleFullScreen: () => ipcRenderer.invoke('window:toggleFullScreen') as Promise<boolean>,
     isFullScreen: () => ipcRenderer.invoke('window:isFullScreen') as Promise<boolean>,
+    fitVideoAspect: (aspectRatio: number) =>
+      ipcRenderer.invoke('window:fitVideoAspect', aspectRatio) as Promise<boolean>,
     onFullScreenChanged: (cb: (isFull: boolean) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, val: boolean) => cb(val);
       ipcRenderer.on('window:fullScreenChanged', listener);
@@ -146,6 +148,9 @@ const prismApi = {
       ipcRenderer.invoke('library:renameItem', itemId, newTitle),
     removeItem: (itemId: string) => ipcRenderer.invoke('library:removeItem', itemId),
     removeItems: (itemIds: string[]) => ipcRenderer.invoke('library:removeItems', itemIds),
+    setWatched: (itemIds: string[], watched: boolean) =>
+      ipcRenderer.invoke('library:setWatched', itemIds, watched),
+    scanLocalFolders: () => ipcRenderer.invoke('library:scanLocalFolders'),
     removeSource: (sourceId: string) => ipcRenderer.invoke('library:removeSource', sourceId),
     clear: () => ipcRenderer.invoke('library:clear'),
     onScanProgress: (cb: (progress: unknown) => void) => {
@@ -166,6 +171,8 @@ const prismApi = {
       ipcRenderer.invoke('webdav:listDir', sourceId, dirPathOrUrl),
     getPlayUrl: (sourceId: string, rawUrl: string) =>
       ipcRenderer.invoke('webdav:getPlayUrl', sourceId, rawUrl),
+    warmUp: (sourceId: string, rawUrl: string) =>
+      ipcRenderer.invoke('webdav:warmUp', sourceId, rawUrl),
     fetchSubtitle: (
       sourceId: string,
       subtitleUrl: string,
@@ -244,8 +251,17 @@ const prismApi = {
     detect: () => ipcRenderer.invoke('proxy:detect'),
   },
 
+  // 云端在线字幕搜索与自动转码挂载
+  subtitles: {
+    searchOnline: (query: string) => ipcRenderer.invoke('subtitles:searchOnline', query),
+    downloadOnline: (downloadUrl: string, name: string, ext: string) =>
+      ipcRenderer.invoke('subtitles:downloadOnline', downloadUrl, name, ext),
+  },
+
   // 内置 FFmpeg 音轨探测、无损视频+AAC实时转码与 MKV 内封字幕抽取
   ffmpeg: {
+    getCachedProbe: (sourceId: string, rawUrl: string) =>
+      ipcRenderer.invoke('ffmpeg:getCachedProbe', sourceId, rawUrl),
     probe: (sourceId: string, rawUrl: string) =>
       ipcRenderer.invoke('ffmpeg:probe', sourceId, rawUrl),
     getTranscodeUrl: (

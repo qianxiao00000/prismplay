@@ -55,6 +55,18 @@ const PARALLEL_CHUNK_BYTES = 2 * 1024 * 1024;
 const MIN_PARALLEL_REMAINING = 6 * 1024 * 1024;
 const LAZY_PREFETCH_TRIGGER_BYTES = 512 * 1024;
 const ALIST_RING_MAX_BYTES = 48 * 1024 * 1024;
+const HOT_HEAD_BYTES = 2 * 1024 * 1024;
+const HOT_TAIL_BYTES = 1536 * 1024;
+const MAX_HOT_SESSIONS = 4;
+
+interface HotRegionCacheEntry {
+  totalSize: number;
+  contentType: string;
+  head?: Buffer; // [0, head.length - 1]
+  tailStart?: number;
+  tail?: Buffer; // [tailStart, tailStart + tail.length - 1]
+  updatedAt: number;
+}
 
 function isLoopbackHost(urlStr: string): boolean {
   try {
@@ -186,7 +198,157 @@ class WebDavProxyService {
   private sessions = new Map<string, StreamSession>();
   private quarkHlsSessions = new Map<string, QuarkHlsSession>();
   private redirectCache = new Map<string, RedirectCacheEntry>();
+  private hotRegionCache = new Map<string, HotRegionCacheEntry>();
+  private warmUpInFlight = new Set<string>();
   private activeTranscodeProcs = new Map<string, ChildProcess>();
+
+  private evictOldHotRegions() {
+    if (this.hotRegionCache.size <= MAX_HOT_SESSIONS) return;
+    const sorted = Array.from(this.hotRegionCache.entries()).sort(
+      (a, b) => a[1].updatedAt - b[1].updatedAt
+    );
+    while (this.hotRegionCache.size > MAX_HOT_SESSIONS && sorted.length > 0) {
+      const oldest = sorted.shift();
+      if (oldest) this.hotRegionCache.delete(oldest[0]);
+    }
+  }
+
+  /**
+   * 尝试从首尾 2MB 热区内存缓存直接响应 Range 请求（专治 MP4 moov / MKV Cues 跳读断流）
+   */
+  private tryServeFromHotRegion(
+    res: http.ServerResponse,
+    cacheKey: string,
+    method: string,
+    parsedRange: { start: number; end: number | null } | null
+  ): boolean {
+    const entry = this.hotRegionCache.get(cacheKey);
+    if (!entry || entry.totalSize <= 0 || method !== 'GET' || !parsedRange) return false;
+    const reqStart = parsedRange.start;
+    const reqEnd =
+      parsedRange.end !== null
+        ? Math.min(parsedRange.end, entry.totalSize - 1)
+        : entry.totalSize - 1;
+    if (reqEnd < reqStart) return false;
+
+    // 1. 精确命中首部 2MB 热区（例如 FFmpeg 探测、浏览器首次读头或小范围 Range）
+    if (entry.head && reqEnd < entry.head.length) {
+      const slice = entry.head.subarray(reqStart, reqEnd + 1);
+      entry.updatedAt = Date.now();
+      res.writeHead(206, {
+        'Accept-Ranges': 'bytes',
+        'Content-Type': entry.contentType || 'video/mp4',
+        'Content-Length': String(slice.length),
+        'Content-Range': `bytes ${reqStart}-${reqEnd}/${entry.totalSize}`,
+      });
+      res.end(slice);
+      return true;
+    }
+
+    // 2. 精确命中尾部热区（MP4 moov / MKV Cues 索引区）
+    if (
+      entry.tail &&
+      entry.tailStart !== undefined &&
+      reqStart >= entry.tailStart &&
+      reqEnd < entry.tailStart + entry.tail.length
+    ) {
+      const off = reqStart - entry.tailStart;
+      const slice = entry.tail.subarray(off, off + (reqEnd - reqStart + 1));
+      entry.updatedAt = Date.now();
+      res.writeHead(206, {
+        'Accept-Ranges': 'bytes',
+        'Content-Type': entry.contentType || 'video/mp4',
+        'Content-Length': String(slice.length),
+        'Content-Range': `bytes ${reqStart}-${reqEnd}/${entry.totalSize}`,
+      });
+      res.end(slice);
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * 详情页零感预热 & 下一集提前 90 秒预热：
+   * 1. 预解析 302 直链并缓存 6 分钟
+   * 2. 拉取前 2MB 塞进首部热区内存缓存
+   * 3. 顺手跑一次 1MB 轻量 FFmpeg 音轨/章节探测并持久化到磁盘（点播放 0 等待、0 二次重载）
+   */
+  async warmUpStream(sourceId: string, rawUrl: string): Promise<{ ok: boolean }> {
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return { ok: false };
+    const source = storeService.getSources().find((s) => s.id === sourceId);
+    const cacheKey = `${source?.id || ''}::${rawUrl}`;
+    if (this.warmUpInFlight.has(cacheKey)) return { ok: true };
+    this.warmUpInFlight.add(cacheKey);
+
+    try {
+      const proxyUrl = await this.createPlayableProxyUrl(sourceId, rawUrl);
+      const existingHot = this.hotRegionCache.get(cacheKey);
+
+      if (!existingHot?.head) {
+        const opened = await this.openUpstreamStream(
+          rawUrl,
+          source,
+          'GET',
+          `bytes=0-${HOT_HEAD_BYTES - 1}`,
+          false
+        );
+        const status = opened.res.statusCode || 0;
+        const totalSize =
+          parseContentRangeTotal(
+            typeof opened.res.headers['content-range'] === 'string'
+              ? opened.res.headers['content-range']
+              : undefined
+          ) ||
+          Number(opened.res.headers['content-length'] || 0) ||
+          0;
+        const contentType = String(opened.res.headers['content-type'] || 'video/mp4');
+
+        if ((status === 206 || status === 200) && totalSize > 0) {
+          const headBuf = await new Promise<Buffer>((resolve) => {
+            const chunks: Buffer[] = [];
+            let got = 0;
+            opened.res.on('data', (c: Buffer) => {
+              chunks.push(c);
+              got += c.length;
+              if (got >= HOT_HEAD_BYTES) {
+                opened.res.destroy();
+                opened.req.destroy();
+                resolve(Buffer.concat(chunks).subarray(0, HOT_HEAD_BYTES));
+              }
+            });
+            opened.res.on('end', () => resolve(Buffer.concat(chunks)));
+            opened.res.on('error', () => resolve(Buffer.concat(chunks)));
+          });
+
+          if (headBuf.length > 0) {
+            this.hotRegionCache.set(cacheKey, {
+              totalSize,
+              contentType,
+              head: headBuf,
+              updatedAt: Date.now(),
+            });
+            this.evictOldHotRegions();
+          }
+        } else {
+          opened.res.destroy();
+          opened.req.destroy();
+        }
+      }
+
+      // 顺手预探测音轨与章节（优先命中磁盘缓存，不重复探测；即使探测也会直接命中刚刚缓存的前 2MB 热区，0 额外网盘流量！）
+      const stableKey = `${sourceId}::${rawUrl}`;
+      if (!ffmpegService.getCachedProbe(stableKey)) {
+        await ffmpegService.probeMedia(proxyUrl, 8000, stableKey).catch(() => null);
+      }
+
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    } finally {
+      this.warmUpInFlight.delete(cacheKey);
+    }
+  }
 
   // 实时网速与预读缓冲诊断统计（3 秒滑动窗口）
   private speedSamples: Array<{ ts: number; bytes: number }> = [];
@@ -652,6 +814,12 @@ class WebDavProxyService {
 
     // 先判断缓存中是否已知最终目标仍是本机 Alist（本地代理模式）；本机 Alist 不做多路拆片，走单连接 48MB 顺序大缓存
     const cacheKey = `${source?.id || ''}::${session.rawUrl}`;
+
+    // 优先检查首尾 2MB 热区内存缓存（起播读头 / MP4 moov 跳尾 / 音轨探测瞬间 0ms 返回）
+    if (this.tryServeFromHotRegion(res, cacheKey, method, parsedRange)) {
+      return;
+    }
+
     const cachedRedirect = this.redirectCache.get(cacheKey);
     const knownLoopback = Boolean(
       cachedRedirect && cachedRedirect.expiresAt > Date.now() && isLoopbackHost(cachedRedirect.finalUrl)
@@ -758,7 +926,23 @@ class WebDavProxyService {
       }
 
       const streamMode: ProxyStreamStats['mode'] = upstreamIsLoopback ? 'alist-ring' : 'direct';
-      await this.pipeWithMemoryReadAhead(req, res, opened, streamMode);
+      const totalSizeForHot =
+        parseContentRangeTotal(
+          typeof upRes.headers['content-range'] === 'string'
+            ? upRes.headers['content-range']
+            : undefined
+        ) ||
+        (upStatus === 200 ? Number(upRes.headers['content-length'] || 0) : 0);
+      const captureHot =
+        totalSizeForHot > 0 && parsedRange
+          ? {
+              cacheKey,
+              start: parsedRange.start,
+              totalSize: totalSizeForHot,
+              contentType: responseHeaders['Content-Type'],
+            }
+          : undefined;
+      await this.pipeWithMemoryReadAhead(req, res, opened, streamMode, captureHot);
     } catch {
       if (!res.headersSent) {
         res.writeHead(502);
@@ -779,7 +963,8 @@ class WebDavProxyService {
     req: http.IncomingMessage,
     res: http.ServerResponse,
     opened: { req: http.ClientRequest; res: http.IncomingMessage },
-    mode: ProxyStreamStats['mode']
+    mode: ProxyStreamStats['mode'],
+    captureHot?: { cacheKey: string; start: number; totalSize: number; contentType: string }
   ): Promise<void> {
     const upRes = opened.res;
     const queue: Buffer[] = [];
@@ -788,9 +973,51 @@ class WebDavProxyService {
     let waitingDrain = false;
     let closed = false;
 
+    // 顺路捕获首部 2MB 或尾部 1.5MB 写入热区缓存，下次读头/跳尾零网络开销
+    const hotHeadChunks: Buffer[] = [];
+    let hotHeadCollected = 0;
+    const shouldCapHead = Boolean(
+      captureHot &&
+        captureHot.start === 0 &&
+        !this.hotRegionCache.get(captureHot.cacheKey)?.head
+    );
+    const hotTailChunks: Buffer[] = [];
+    let hotTailCollected = 0;
+    const shouldCapTail = Boolean(
+      captureHot &&
+        captureHot.totalSize > HOT_TAIL_BYTES &&
+        captureHot.start >= captureHot.totalSize - HOT_TAIL_BYTES &&
+        !this.hotRegionCache.get(captureHot.cacheKey)?.tail
+    );
+
+    const commitHotRegion = () => {
+      if (!captureHot) return;
+      const existing = this.hotRegionCache.get(captureHot.cacheKey) || {
+        totalSize: captureHot.totalSize,
+        contentType: captureHot.contentType,
+        updatedAt: Date.now(),
+      };
+      let changed = false;
+      if (shouldCapHead && hotHeadCollected >= Math.min(256 * 1024, captureHot.totalSize)) {
+        existing.head = Buffer.concat(hotHeadChunks).subarray(0, HOT_HEAD_BYTES);
+        changed = true;
+      }
+      if (shouldCapTail && hotTailCollected > 0 && upstreamEnded) {
+        existing.tailStart = captureHot.start;
+        existing.tail = Buffer.concat(hotTailChunks);
+        changed = true;
+      }
+      if (changed) {
+        existing.updatedAt = Date.now();
+        this.hotRegionCache.set(captureHot.cacheKey, existing);
+        this.evictOldHotRegions();
+      }
+    };
+
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      commitHotRegion();
       this.bufferedAheadBytes = Math.max(0, this.bufferedAheadBytes - queuedBytes);
       queue.length = 0;
       queuedBytes = 0;
@@ -829,6 +1056,14 @@ class WebDavProxyService {
       upRes.on('data', (chunk: Buffer) => {
         if (closed) return;
         this.recordBytes(chunk.length, mode);
+        if (shouldCapHead && hotHeadCollected < HOT_HEAD_BYTES) {
+          hotHeadChunks.push(chunk);
+          hotHeadCollected += chunk.length;
+        }
+        if (shouldCapTail && hotTailCollected < HOT_TAIL_BYTES) {
+          hotTailChunks.push(chunk);
+          hotTailCollected += chunk.length;
+        }
         queue.push(chunk);
         queuedBytes += chunk.length;
         this.bufferedAheadBytes += chunk.length;
@@ -840,6 +1075,7 @@ class WebDavProxyService {
 
       upRes.on('end', () => {
         upstreamEnded = true;
+        commitHotRegion();
         flush();
         resolve();
       });

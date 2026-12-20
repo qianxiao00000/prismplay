@@ -12,6 +12,8 @@ import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import { tencentSheetService } from '../services/tencentSheetService';
 import { cloudTransferService } from '../services/cloudTransferService';
 import { quanpanSearchService } from '../services/quanpanSearchService';
+import { onlineSubtitleService } from '../services/onlineSubtitleService';
+import { scanLocalMediaFolders } from '../services/localFolderScanner';
 import type { CloudProvider, CloudTransferRequest } from '../shared/types';
 import {
   fetchTmdbDetailById,
@@ -53,6 +55,7 @@ export interface MainWindowControls {
   toggleMiniMode: (enable?: boolean) => boolean;
   getMiniMode: () => boolean;
   setFullScreen: (flag?: boolean) => boolean;
+  fitVideoAspect: (aspectRatio: number) => boolean;
   setPowerSaveBlocker: (active: boolean) => boolean;
   registerBossKey: (accelerator: string) => boolean;
   forceClose: () => void;
@@ -91,6 +94,10 @@ export function registerIpcHandlers(controls: MainWindowControls) {
 
   ipcMain.handle('window:toggleMiniMode', (_e, enable?: boolean) => {
     return controls.toggleMiniMode(enable);
+  });
+
+  ipcMain.handle('window:fitVideoAspect', (_e, aspectRatio: number) => {
+    return controls.fitVideoAspect(aspectRatio);
   });
 
   ipcMain.handle('window:getMiniMode', () => {
@@ -290,7 +297,14 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   // ---- TMDB 元数据刮削与手动重匹配 ----
   ipcMain.handle('tmdb:test', async () => testTmdbConnection());
   ipcMain.handle('tmdb:scrape', async (_e, title: string, year?: string) => {
-    return scrapeTmdbMetadata(title, year);
+    const meta = await scrapeTmdbMetadata(title, year);
+    if (!meta) return null;
+    await webdavProxyService.ensureStarted();
+    return {
+      ...meta,
+      posterUrl: webdavProxyService.toCachedPosterUrl(meta.posterUrl),
+      backdropUrl: webdavProxyService.toCachedPosterUrl(meta.backdropUrl),
+    };
   });
 
   ipcMain.handle(
@@ -391,6 +405,14 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     if (count > 0) controls.getWindow()?.webContents.send('library:updated', { updatedAt: Date.now() });
     return count;
   });
+  ipcMain.handle('library:setWatched', (_e, itemIds: string[], watched: boolean) => {
+    const count = libraryStoreService.setWatched(itemIds, watched);
+    if (count > 0) controls.getWindow()?.webContents.send('library:updated', { updatedAt: Date.now() });
+    return count;
+  });
+  ipcMain.handle('library:scanLocalFolders', async () => {
+    return scanLocalMediaFolders(controls.getWindow());
+  });
   ipcMain.handle('library:removeSource', (_e, sourceId: string) => {
     libraryStoreService.removeSourceItems(sourceId);
     return true;
@@ -415,6 +437,22 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   ipcMain.handle('webdav:getPlayUrl', async (_e, sourceId: string, rawUrl: string) => {
     return webdavProxyService.createPlayableProxyUrl(sourceId, rawUrl);
   });
+
+  ipcMain.handle('webdav:warmUp', async (_e, sourceId: string, rawUrl: string) => {
+    return webdavProxyService.warmUpStream(sourceId, rawUrl);
+  });
+
+  // ---- 云端在线搜字幕（迅雷公开字幕库，自动编码转 UTF-8 并本地缓存）----
+  ipcMain.handle('subtitles:searchOnline', async (_e, query: string) => {
+    return onlineSubtitleService.searchSubtitles(query);
+  });
+
+  ipcMain.handle(
+    'subtitles:downloadOnline',
+    async (_e, downloadUrl: string, name: string, ext: string) => {
+      return onlineSubtitleService.downloadSubtitle(downloadUrl, name, ext);
+    }
+  );
 
   ipcMain.handle(
     'webdav:fetchSubtitle',
@@ -506,12 +544,19 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   // ---- 本机代理自动探测 ----
   ipcMain.handle('proxy:detect', () => detectLocalProxies());
 
-  // ---- 内置 FFmpeg 媒体探测、无损视频直通+AAC有声转码、MKV内封字幕抽取 ----
+  // ---- 内置 FFmpeg 媒体探测（含磁盘持久化缓存 + MKV 章节解析）、无损视频直通+AAC有声转码、MKV内封字幕抽取 ----
+  ipcMain.handle('ffmpeg:getCachedProbe', (_e, sourceId: string, rawUrl: string) => {
+    return ffmpegService.getCachedProbe(`${sourceId}::${rawUrl}`);
+  });
+
   ipcMain.handle('ffmpeg:probe', async (_e, sourceId: string, rawUrl: string) => {
+    const stableKey = `${sourceId}::${rawUrl}`;
+    const cached = ffmpegService.getCachedProbe(stableKey);
+    if (cached) return cached;
     const inputUrl = /^https?:\/\//i.test(rawUrl)
       ? await webdavProxyService.getDirectStreamUrlForToken(sourceId, rawUrl)
       : rawUrl.replace(/^file:\/\/\/?/i, '');
-    return ffmpegService.probeMedia(inputUrl);
+    return ffmpegService.probeMedia(inputUrl, 12000, stableKey);
   });
 
   ipcMain.handle(

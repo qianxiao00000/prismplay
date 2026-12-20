@@ -48,6 +48,8 @@ export interface LibraryItemRecord {
   addedAt: number;
   updatedAt: number;
   matched: boolean;
+  watched?: boolean;
+  sourceType?: 'webdav' | 'local';
 }
 
 export interface ScannedFileIndex {
@@ -322,6 +324,28 @@ class LibraryStoreService {
     items[itemId] = updated;
     this.store.set('items', items);
     return updated;
+  }
+
+  setWatched(itemIds: string[], watched: boolean): number {
+    this.ensureSyncedDir();
+    const idSet = new Set(itemIds.filter(Boolean));
+    if (idSet.size === 0) return 0;
+    const items = this.store.get('items') || {};
+    let updatedCount = 0;
+    for (const id of idSet) {
+      if (items[id]) {
+        items[id] = {
+          ...items[id],
+          watched,
+          updatedAt: Date.now(),
+        };
+        updatedCount += 1;
+      }
+    }
+    if (updatedCount > 0) {
+      this.store.set('items', items);
+    }
+    return updatedCount;
   }
 
   removeItem(itemId: string): boolean {

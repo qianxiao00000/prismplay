@@ -89,6 +89,43 @@ export const HomeRecommendations: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  // P3：若已配置 TMDB API Key，空闲 1.5 秒后后台低速静默补齐首批 10 张缺失封面并落盘持久化缓存
+  useEffect(() => {
+    if (!window.prismApi || !settings.tmdbApiKey?.trim()) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const currentCache = loadCachedPosters();
+      const missing = RECOMMENDED_MOVIES.filter((r) => !currentCache[r.id]?.posterUrl).slice(0, 10);
+      if (missing.length === 0) return;
+
+      const updated = { ...currentCache };
+      for (const rec of missing) {
+        if (cancelled) break;
+        const meta = await window.prismApi?.tmdb.scrape(rec.title).catch(() => null);
+        if (cancelled) break;
+        if (meta?.posterUrl) {
+          updated[rec.id] = {
+            posterUrl: meta.posterUrl,
+            rating: meta.rating,
+            year: meta.releaseDate ? meta.releaseDate.slice(0, 4) : undefined,
+          };
+          setPosterCache({ ...updated });
+          try {
+            localStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise((r) => setTimeout(r, 320));
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [settings.tmdbApiKey]);
+
   // 构建海报墙归一化索引
   const libraryIndex = useMemo(() => {
     const map = new Map<string, LibraryItemWithEpisodes>();

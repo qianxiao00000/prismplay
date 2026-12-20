@@ -3,6 +3,7 @@ import { ChildProcess, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import type { MediaChapter } from '../shared/types';
 
 export interface ProbedAudioTrack {
   audioIndex: number; // 0:a:<audioIndex>
@@ -28,6 +29,7 @@ export interface MediaProbeResult {
   needsAudioTranscode: boolean;
   audioTracks: ProbedAudioTrack[];
   subtitleTracks: ProbedSubtitleTrack[];
+  chapters?: MediaChapter[];
 }
 
 const BROWSER_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'mp4a']);
@@ -93,16 +95,39 @@ function parseFfmpegProbeOutput(stderr: string): MediaProbeResult {
   let videoCodec = '';
   const audioTracks: ProbedAudioTrack[] = [];
   const subtitleTracks: ProbedSubtitleTrack[] = [];
+  const chapters: MediaChapter[] = [];
 
   let currentTarget: ProbedAudioTrack | ProbedSubtitleTrack | null = null;
+  let currentChapter: MediaChapter | null = null;
   let audioIdx = 0;
   let subIdx = 0;
+  let chapterIdx = 0;
 
   for (const line of lines) {
+    // 解析 MKV/MP4 章节行：Chapter #0:0: start 0.000000, end 120.500000
+    const chapterMatch = line.match(
+      /^\s*Chapter #\d+:\d+:\s*start\s+([0-9.]+),\s*end\s+([0-9.]+)/i
+    );
+    if (chapterMatch) {
+      const startSec = Number(chapterMatch[1]) || 0;
+      const endSec = Number(chapterMatch[2]) || startSec;
+      const chap: MediaChapter = {
+        index: chapterIdx++,
+        title: `章节 ${chapterIdx}`,
+        startSec,
+        endSec,
+      };
+      chapters.push(chap);
+      currentChapter = chap;
+      currentTarget = null;
+      continue;
+    }
+
     const streamMatch = line.match(
       /^\s*Stream #\d+:\d+(?:\[0x[0-9a-f]+\])?(?:\(([^)]+)\))?:\s*(Video|Audio|Subtitle):\s*([a-zA-Z0-9_+-]+)(.*)$/i
     );
     if (streamMatch) {
+      currentChapter = null;
       const lang = (streamMatch[1] || 'und').trim();
       const kind = streamMatch[2].toLowerCase();
       const codec = streamMatch[3].toLowerCase();
@@ -137,6 +162,16 @@ function parseFfmpegProbeOutput(stderr: string): MediaProbeResult {
       continue;
     }
 
+    // 读取 Chapter 下方的 Metadata title
+    if (currentChapter) {
+      const titleMatch = line.match(/^\s+title\s*:\s*(.+)$/i);
+      if (titleMatch && titleMatch[1].trim()) {
+        currentChapter.title = titleMatch[1].trim();
+      } else if (/^\s*Stream #|^\s*Output #/i.test(line)) {
+        currentChapter = null;
+      }
+    }
+
     // 读取 Stream 下方的 Metadata title（如「国语配音」「简中特效」）
     if (currentTarget) {
       const titleMatch = line.match(/^\s+title\s*:\s*(.+)$/i);
@@ -163,19 +198,81 @@ function parseFfmpegProbeOutput(stderr: string): MediaProbeResult {
     needsAudioTranscode,
     audioTracks,
     subtitleTracks,
+    chapters: chapters.length > 0 ? chapters : undefined,
   };
 }
 
 class FfmpegService {
   private probeCache = new Map<string, { result: MediaProbeResult; ts: number }>();
+  private diskCacheLoaded = false;
+
+  private getProbeCacheFile(): string | null {
+    try {
+      return path.join(app.getPath('userData'), 'probe-cache.json');
+    } catch {
+      return null;
+    }
+  }
+
+  private ensureDiskCacheLoaded() {
+    if (this.diskCacheLoaded) return;
+    this.diskCacheLoaded = true;
+    const filePath = this.getProbeCacheFile();
+    if (!filePath || !fs.existsSync(filePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<
+        string,
+        { result: MediaProbeResult; ts: number }
+      >;
+      const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      for (const [k, v] of Object.entries(raw)) {
+        if (v && v.ts > cutoff && v.result?.available) {
+          this.probeCache.set(k, v);
+        }
+      }
+    } catch {
+      // ignore corrupted cache
+    }
+  }
+
+  private persistDiskCache() {
+    const filePath = this.getProbeCacheFile();
+    if (!filePath) return;
+    try {
+      // 最多保留最近 400 条探测缓存，控制文件大小
+      const entries = Array.from(this.probeCache.entries())
+        .sort((a, b) => b[1].ts - a[1].ts)
+        .slice(0, 400);
+      const obj: Record<string, { result: MediaProbeResult; ts: number }> = {};
+      for (const [k, v] of entries) obj[k] = v;
+      fs.writeFileSync(filePath, JSON.stringify(obj), 'utf-8');
+    } catch {
+      // ignore write errors
+    }
+  }
 
   isAvailable(): boolean {
     return Boolean(getFfmpegPath());
   }
 
-  async probeMedia(inputUrl: string, timeoutMs = 12000): Promise<MediaProbeResult> {
-    const cached = this.probeCache.get(inputUrl);
-    if (cached && Date.now() - cached.ts < 10 * 60 * 1000) {
+  getCachedProbe(cacheKey: string): MediaProbeResult | null {
+    this.ensureDiskCacheLoaded();
+    const cached = this.probeCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 30 * 24 * 3600 * 1000) {
+      return cached.result;
+    }
+    return null;
+  }
+
+  async probeMedia(
+    inputUrl: string,
+    timeoutMs = 12000,
+    stableCacheKey?: string
+  ): Promise<MediaProbeResult> {
+    this.ensureDiskCacheLoaded();
+    const cacheKey = stableCacheKey || inputUrl;
+    const cached = this.probeCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 30 * 24 * 3600 * 1000 && cached.result.available) {
       return cached.result;
     }
 
@@ -198,9 +295,9 @@ class FfmpegService {
         [
           '-hide_banner',
           '-analyzeduration',
-          '1500000',
+          '1000000',
           '-probesize',
-          '1500000',
+          '1000000',
           '-i',
           inputUrl,
         ],
@@ -222,7 +319,10 @@ class FfmpegService {
       child.on('close', () => {
         clearTimeout(timer);
         const result = parseFfmpegProbeOutput(stderr);
-        this.probeCache.set(inputUrl, { result, ts: Date.now() });
+        if (result.durationSec > 0 || result.audioTracks.length > 0 || result.videoCodec) {
+          this.probeCache.set(cacheKey, { result, ts: Date.now() });
+          this.persistDiskCache();
+        }
         resolve(result);
       });
 

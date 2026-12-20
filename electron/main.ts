@@ -113,6 +113,39 @@ function setWindowFullScreen(flag?: boolean): boolean {
   }
 }
 
+function fitWindowToAspectRatio(aspectRatio: number): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!Number.isFinite(aspectRatio) || aspectRatio < 0.5 || aspectRatio > 4) return false;
+  if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+
+  const cur = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(cur);
+  const workArea = display.workArea;
+
+  const titleBarHeight = 48;
+  const maxW = Math.round(workArea.width * 0.9);
+  const maxH = Math.round(workArea.height * 0.9);
+
+  let targetW = Math.min(maxW, Math.max(960, cur.width));
+  let targetH = Math.round(targetW / aspectRatio) + titleBarHeight;
+
+  if (targetH > maxH) {
+    targetH = maxH;
+    targetW = Math.round((targetH - titleBarHeight) * aspectRatio);
+  }
+  if (targetH < 620) {
+    targetH = 620;
+    targetW = Math.min(maxW, Math.round((targetH - titleBarHeight) * aspectRatio));
+  }
+  targetW = Math.max(960, Math.min(maxW, targetW));
+
+  const x = Math.round(workArea.x + (workArea.width - targetW) / 2);
+  const y = Math.round(workArea.y + (workArea.height - targetH) / 2);
+  mainWindow.setBounds({ x, y, width: targetW, height: targetH }, true);
+  return true;
+}
+
 function toggleMiniMode(enable?: boolean): boolean {
   if (!mainWindow) return false;
   const target = typeof enable === 'boolean' ? enable : !isMiniMode;
@@ -353,6 +386,7 @@ if (!gotLock) {
       toggleMiniMode,
       getMiniMode: () => isMiniMode,
       setFullScreen: setWindowFullScreen,
+      fitVideoAspect: fitWindowToAspectRatio,
       setPowerSaveBlocker,
       registerBossKey,
       forceClose: () => {

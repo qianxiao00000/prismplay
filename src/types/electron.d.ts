@@ -18,6 +18,7 @@ import {
   MediaPreference,
   MediaProbeResult,
   OnlinePanSearchResult,
+  OnlineSubtitleCandidate,
   ProxyStreamStats,
   QuarkFastStreamResult,
   ResourceCatalogData,
@@ -42,6 +43,7 @@ export interface PrismApi {
     setFullScreen: (flag: boolean) => Promise<boolean>;
     toggleFullScreen: () => Promise<boolean>;
     isFullScreen: () => Promise<boolean>;
+    fitVideoAspect: (aspectRatio: number) => Promise<boolean>;
     onFullScreenChanged: (cb: (isFull: boolean) => void) => () => void;
     onMaximizedChanged: (cb: (isMax: boolean) => void) => () => void;
     onMiniModeChanged: (cb: (isMini: boolean) => void) => () => void;
@@ -149,6 +151,8 @@ export interface PrismApi {
     renameItem: (itemId: string, newTitle: string) => Promise<unknown>;
     removeItem: (itemId: string) => Promise<boolean>;
     removeItems: (itemIds: string[]) => Promise<number>;
+    setWatched: (itemIds: string[], watched: boolean) => Promise<number>;
+    scanLocalFolders: () => Promise<LibraryScanProgress>;
     removeSource: (sourceId: string) => Promise<boolean>;
     clear: () => Promise<boolean>;
     onScanProgress: (cb: (progress: LibraryScanProgress) => void) => () => void;
@@ -157,6 +161,7 @@ export interface PrismApi {
   webdav: {
     listDir: (sourceId: string, dirPathOrUrl?: string) => Promise<WebDavEntry[]>;
     getPlayUrl: (sourceId: string, rawUrl: string) => Promise<string>;
+    warmUp: (sourceId: string, rawUrl: string) => Promise<{ ok: boolean }>;
     fetchSubtitle: (
       sourceId: string,
       subtitleUrl: string,
@@ -237,7 +242,28 @@ export interface PrismApi {
   proxy: {
     detect: () => Promise<DetectedProxyItem[]>;
   };
+  subtitles: {
+    searchOnline: (query: string) => Promise<{
+      ok: boolean;
+      items: OnlineSubtitleCandidate[];
+      message?: string;
+    }>;
+    downloadOnline: (
+      downloadUrl: string,
+      name: string,
+      ext: string
+    ) => Promise<{
+      ok: boolean;
+      name: string;
+      ext: string;
+      content?: string;
+      encoding?: string;
+      cachedPath?: string;
+      message?: string;
+    }>;
+  };
   ffmpeg: {
+    getCachedProbe: (sourceId: string, rawUrl: string) => Promise<MediaProbeResult | null>;
     probe: (sourceId: string, rawUrl: string) => Promise<MediaProbeResult>;
     getTranscodeUrl: (
       sourceId: string,

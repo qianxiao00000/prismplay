@@ -63,6 +63,12 @@ interface SubtitleVideoMenuProps {
   duration: number;
   holdSpeed: number;
   onChangeHoldSpeed: (speed: 2 | 3) => void;
+  abLoop?: { a: number | null; b: number | null };
+  onSetAbLoopA?: () => void;
+  onSetAbLoopB?: () => void;
+  onClearAbLoop?: () => void;
+  onStepFrame?: (dir: -1 | 1) => void;
+  onFitWindowAspect?: () => void;
 }
 
 export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
@@ -101,6 +107,12 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
   duration,
   holdSpeed,
   onChangeHoldSpeed,
+  abLoop,
+  onSetAbLoopA,
+  onSetAbLoopB,
+  onClearAbLoop,
+  onStepFrame,
+  onFitWindowAspect,
 }) => {
   const [tab, setTab] = useState<'subtitle' | 'video' | 'audio' | 'timer'>('subtitle');
 
@@ -434,12 +446,110 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-zinc-300">色彩微调</span>
                 <button
-                  onClick={() => onChangePref({ brightness: 100, contrast: 100, saturate: 100 })}
+                  onClick={() =>
+                    onChangePref({
+                      brightness: 100,
+                      contrast: 100,
+                      saturate: 100,
+                      hdrBoost: false,
+                      rotationDeg: 0,
+                      mirrorX: false,
+                    })
+                  }
                   className="text-[11px] text-sky-400 hover:text-sky-300 flex items-center gap-1"
                 >
                   <RotateCcw className="w-3 h-3" />
                   重置
                 </button>
+              </div>
+
+              {/* HDR 灰蒙色彩补偿 + 画面旋转/镜像 + 窗口比例贴合 */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => onChangePref({ hdrBoost: !pref.hdrBoost })}
+                  className={`py-1.5 px-2 rounded-lg border text-[11px] transition-colors ${
+                    pref.hdrBoost
+                      ? 'bg-amber-500/25 border-amber-400/55 text-amber-200 font-medium'
+                      : 'bg-white/[0.04] border-white/[0.07] text-zinc-300 hover:bg-white/[0.09]'
+                  }`}
+                >
+                  HDR 色彩鲜艳补偿
+                </button>
+                <button
+                  onClick={() =>
+                    onChangePref({
+                      rotationDeg: (((pref.rotationDeg || 0) + 90) % 360) as 0 | 90 | 180 | 270,
+                    })
+                  }
+                  className="py-1.5 px-2 rounded-lg border bg-white/[0.04] border-white/[0.07] text-zinc-300 hover:bg-white/[0.09] text-[11px]"
+                >
+                  旋转画面（{pref.rotationDeg || 0}°）
+                </button>
+                <button
+                  onClick={() => onChangePref({ mirrorX: !pref.mirrorX })}
+                  className={`py-1.5 px-2 rounded-lg border text-[11px] transition-colors ${
+                    pref.mirrorX
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                      : 'bg-white/[0.04] border-white/[0.07] text-zinc-300 hover:bg-white/[0.09]'
+                  }`}
+                >
+                  水平镜像：{pref.mirrorX ? '开' : '关'}
+                </button>
+                {onFitWindowAspect && (
+                  <button
+                    onClick={onFitWindowAspect}
+                    className="py-1.5 px-2 rounded-lg border bg-white/[0.04] border-white/[0.07] text-zinc-300 hover:bg-sky-500/20 hover:text-sky-200 text-[11px]"
+                  >
+                    窗口贴合片源比例
+                  </button>
+                )}
+              </div>
+
+              {/* A-B 片段循环与逐帧步进 */}
+              <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.07] space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-300">A-B 片段循环 & 逐帧 (, / .)</span>
+                  {abLoop && (abLoop.a !== null || abLoop.b !== null) && (
+                    <span className="font-mono text-amber-300 text-[10px]">
+                      {abLoop.a !== null ? formatDuration(abLoop.a) : '--'} →{' '}
+                      {abLoop.b !== null ? formatDuration(abLoop.b) : '--'}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-5 gap-1 text-[11px]">
+                  <button
+                    onClick={() => onSetAbLoopA?.()}
+                    className="py-1 rounded bg-white/[0.07] hover:bg-amber-500/25 text-zinc-200"
+                  >
+                    设 A 点
+                  </button>
+                  <button
+                    onClick={() => onSetAbLoopB?.()}
+                    className="py-1 rounded bg-white/[0.07] hover:bg-amber-500/25 text-zinc-200"
+                  >
+                    设 B 点
+                  </button>
+                  <button
+                    onClick={() => onClearAbLoop?.()}
+                    className="py-1 rounded bg-white/[0.07] hover:bg-rose-500/25 text-zinc-300"
+                  >
+                    清除
+                  </button>
+                  <button
+                    onClick={() => onStepFrame?.(-1)}
+                    title="后退一帧 (,)"
+                    className="py-1 rounded bg-white/[0.07] hover:bg-sky-500/25 text-zinc-200"
+                  >
+                    上一帧
+                  </button>
+                  <button
+                    onClick={() => onStepFrame?.(1)}
+                    title="前进一帧 (.)"
+                    className="py-1 rounded bg-white/[0.07] hover:bg-sky-500/25 text-zinc-200"
+                  >
+                    下一帧
+                  </button>
+                </div>
               </div>
 
               <div>

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 
-export const TitleBar: React.FC = () => {
+export const TitleBar: React.FC<{ onOpenSpotlight?: () => void }> = ({ onOpenSpotlight }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const {
@@ -36,18 +36,9 @@ export const TitleBar: React.FC = () => {
         setShowHistoryDropdown(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setShowHistoryDropdown(true);
-      }
-    };
     document.addEventListener('mousedown', onDocClick);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onDocClick);
-      window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
@@ -145,9 +136,14 @@ export const TitleBar: React.FC = () => {
                 <X className="w-3 h-3" />
               </button>
             ) : (
-              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-500 font-mono whitespace-nowrap shrink-0">
+              <button
+                type="button"
+                onClick={() => onOpenSpotlight?.()}
+                title="打开 Spotlight 居中全站速查面板 (Ctrl+K)"
+                className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-sky-500/25 hover:text-sky-200 text-[10px] text-zinc-400 font-mono whitespace-nowrap shrink-0 transition-colors"
+              >
                 Ctrl K
-              </kbd>
+              </button>
             )}
           </div>
 

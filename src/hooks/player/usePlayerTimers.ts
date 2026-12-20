@@ -42,12 +42,11 @@ export function usePlayerTimers({
   const resetFullscreenIdle = useCallback(() => {
     setUiIdleHidden(false);
     if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-    if (isFullscreen) {
-      idleTimerRef.current = window.setTimeout(() => {
-        setUiIdleHidden(true);
-      }, 2500);
-    }
-  }, [isFullscreen]);
+    // 窗口模式与全屏模式下统一支持静止 2.5 秒自动隐藏控制栏，带来纯粹沉浸观影体验
+    idleTimerRef.current = window.setTimeout(() => {
+      setUiIdleHidden(true);
+    }, 2500);
+  }, []);
 
   useEffect(() => {
     resetFullscreenIdle();

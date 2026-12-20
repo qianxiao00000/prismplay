@@ -322,6 +322,80 @@ export const CloudSettingsTab: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* P2：本机硬盘影片目录直挂媒体库（与云盘影片统一刮削入同一面海报墙，零网络延迟秒播） */}
+      <section className="rounded-2xl cinema-card p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              本机硬盘影片目录（零延迟直播入海报墙）
+            </h2>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              直接添加本机电影/剧集文件夹，自动与云盘一起刮削 TMDB 海报，支持同片多版本合并
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={async () => {
+                const picked = await window.prismApi?.media.pickDirectory('选择本地影片文件夹');
+                if (!picked) return;
+                const current = settings.localMediaDirs || [];
+                if (current.includes(picked)) {
+                  showToast('该文件夹已在列表中', 'info');
+                  return;
+                }
+                await updateSettings({ localMediaDirs: [...current, picked] });
+                showToast(`已添加本地目录：${picked}`, 'success');
+              }}
+              className="h-8 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs text-emerald-200 flex items-center gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              添加本地文件夹
+            </button>
+            {(settings.localMediaDirs || []).length > 0 && (
+              <button
+                onClick={async () => {
+                  const res = await window.prismApi?.library.scanLocalFolders();
+                  if (res?.message) showToast(res.message, 'success');
+                }}
+                disabled={scanProgress?.running}
+                className="h-8 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-xs font-medium text-white flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scanProgress?.running ? 'animate-spin' : ''}`} />
+                扫描本地目录
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(settings.localMediaDirs || []).length === 0 ? (
+          <div className="py-5 text-center text-xs text-zinc-500">
+            暂未添加本地硬盘目录，点击右上角「添加本地文件夹」即可导入本机 4K 电影
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {(settings.localMediaDirs || []).map((dir) => (
+              <div
+                key={dir}
+                className="px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-between gap-3"
+              >
+                <span className="text-xs text-zinc-200 truncate">{dir}</span>
+                <button
+                  onClick={async () => {
+                    const next = (settings.localMediaDirs || []).filter((d) => d !== dir);
+                    await updateSettings({ localMediaDirs: next });
+                    showToast('已移除本地目录', 'info');
+                  }}
+                  className="h-7 w-7 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 text-rose-300 flex items-center justify-center shrink-0"
+                  title="移除目录"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

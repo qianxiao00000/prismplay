@@ -33,6 +33,36 @@ export const PlaybackSettingsTab: React.FC = () => {
 
           <label className="py-3 flex items-center justify-between cursor-pointer">
             <div>
+              <div className="text-xs font-medium text-zinc-200">夸克云盘默认优先极速流秒开</div>
+              <div className="text-[11px] text-zinc-500 mt-0.5">
+                已绑定夸克账号时优先拉取官方 HLS 极速流（免原盘限速、秒开不卡），播放页可随时切回原盘
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.quarkPreferFastStream !== false}
+              onChange={(e) => void updateSettings({ quarkPreferFastStream: e.target.checked })}
+              className="accent-sky-500 w-4 h-4"
+            />
+          </label>
+
+          <label className="py-3 flex items-center justify-between cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">播放页柔和环境流光（Ambient Glow）</div>
+              <div className="text-[11px] text-zinc-500 mt-0.5">
+                窗口模式下根据影片海报主色调投射影院级暗色呼吸光晕
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.ambientGlowEnabled !== false}
+              onChange={(e) => void updateSettings({ ambientGlowEnabled: e.target.checked })}
+              className="accent-sky-500 w-4 h-4"
+            />
+          </label>
+
+          <label className="py-3 flex items-center justify-between cursor-pointer">
+            <div>
               <div className="text-xs font-medium text-zinc-200">自动跳过片头与片尾</div>
               <div className="text-[11px] text-zinc-500 mt-0.5">
                 按每部剧集记忆的跳过秒数自动衔接下一集

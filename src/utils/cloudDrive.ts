@@ -23,6 +23,16 @@ export function detectCloudDrive(
   }
   const combined = `${decodedPath} ${sourceName || ''}`.toLowerCase();
 
+  if (combined.includes('本地硬盘') || combined.includes('local_disk') || decodedPath.startsWith('file://')) {
+    return {
+      key: 'local',
+      label: '本地硬盘',
+      shortLabel: '本地',
+      badgeClass: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/40',
+      activeTabClass: 'bg-emerald-500 text-white shadow-sm',
+    };
+  }
+
   if (combined.includes('夸克') || combined.includes('quark')) {
     return {
       key: 'quark',

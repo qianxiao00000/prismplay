@@ -2,11 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
   Clock,
   Edit3,
+  Eye,
+  EyeOff,
   Film,
   FolderOpen,
   Info,
@@ -29,7 +32,27 @@ import { TmdbMatchModal } from '@/components/TmdbMatchModal';
 import { CloudDriveBadge, detectLibraryItemDrive } from '@/utils/cloudDrive';
 
 type MediaTypeFilter = 'all' | 'movie' | 'tv' | 'unmatched';
-type SortMode = 'addedAt' | 'rating' | 'year';
+type SortMode = 'addedAt' | 'rating' | 'year' | 'title';
+type WatchFilter = 'all' | 'unwatched' | 'watched';
+
+function getTitleIndexLetter(title: string): string {
+  const first = (title || '').trim()[0] || '#';
+  if (/[a-zA-Z]/.test(first)) return first.toUpperCase();
+  if (/[0-9]/.test(first)) return '#';
+  // 使用标准中文拼音边界字定位首字母（零外部库，极速精准）
+  const boundaries = 'ABCDEFGHJKLMNOPQRSTWXYZ';
+  const anchors = '阿芭擦搭蛾发噶哈击喀垃妈拿哦啪期然撒塌挖昔压匝';
+  try {
+    for (let i = anchors.length - 1; i >= 0; i -= 1) {
+      if (first.localeCompare(anchors[i], 'zh-CN') >= 0) {
+        return boundaries[i];
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '#';
+}
 
 export const Home: React.FC = () => {
   const navigate = useNavigate();
@@ -47,6 +70,8 @@ export const Home: React.FC = () => {
 
   const [driveFilter, setDriveFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<MediaTypeFilter>('all');
+  const [watchFilter, setWatchFilter] = useState<WatchFilter>('all');
+  const [letterFilter, setLetterFilter] = useState<string>('ALL');
   const [genreFilter, setGenreFilter] = useState<string>('全部');
   const [sortMode, setSortMode] = useState<SortMode>('addedAt');
   const [heroIdx, setHeroIdx] = useState(0);
@@ -142,26 +167,98 @@ export const Home: React.FC = () => {
     return Array.from(map.values());
   }, [libraryItems]);
 
-  const filteredLibraryItems = useMemo(() => {
-    const list = libraryItems.filter((item) => {
-      if (driveFilter !== 'all' && detectLibraryItemDrive(item).key !== driveFilter) {
+  // 合并同片多版本（相同 tmdbId + mediaType 的多网盘/多清晰度合并为一张海报，点开可自由切换版本）
+  const watchedIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of libraryItems) {
+      if (item.watched) set.add(item.id);
+    }
+    for (const h of history) {
+      if (h.duration > 60 && h.currentTime / h.duration >= 0.9) {
+        set.add(h.mediaKey);
+      }
+    }
+    return set;
+  }, [libraryItems, history]);
+
+  const mergedGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      { primary: LibraryItemWithEpisodes; versions: LibraryItemWithEpisodes[] }
+    >();
+    for (const item of libraryItems) {
+      const key =
+        item.tmdbId && item.tmdbId > 0
+          ? `tmdb_${item.mediaType}_${item.tmdbId}`
+          : `single_${item.id}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.versions.push(item);
+        // 优先把有海报、最近入库或 4K 规格的版本作为主展示项
+        const curScore =
+          (existing.primary.posterUrl ? 10 : 0) +
+          (existing.primary.specs.includes('4K') ? 4 : 0);
+        const nextScore = (item.posterUrl ? 10 : 0) + (item.specs.includes('4K') ? 4 : 0);
+        if (nextScore > curScore) {
+          existing.primary = item;
+        }
+      } else {
+        map.set(key, { primary: item, versions: [item] });
+      }
+    }
+    return Array.from(map.values());
+  }, [libraryItems]);
+
+  const filteredGroups = useMemo(() => {
+    const list = mergedGroups.filter(({ primary, versions }) => {
+      if (
+        driveFilter !== 'all' &&
+        !versions.some((v) => detectLibraryItemDrive(v).key === driveFilter)
+      ) {
         return false;
       }
       if (typeFilter === 'unmatched') {
-        if (item.matched && item.posterUrl) return false;
-      } else if (typeFilter !== 'all' && item.mediaType !== typeFilter) {
+        if (primary.matched && primary.posterUrl) return false;
+      } else if (typeFilter !== 'all' && primary.mediaType !== typeFilter) {
         return false;
       }
-      if (genreFilter !== '全部' && !(item.genres || []).includes(genreFilter)) return false;
+      const isWatched = versions.some((v) => watchedIdSet.has(v.id));
+      if (watchFilter === 'watched' && !isWatched) return false;
+      if (watchFilter === 'unwatched' && isWatched) return false;
+      if (genreFilter !== '全部' && !(primary.genres || []).includes(genreFilter)) return false;
+      if (letterFilter !== 'ALL' && getTitleIndexLetter(primary.title) !== letterFilter) {
+        return false;
+      }
       return true;
     });
 
     return [...list].sort((a, b) => {
-      if (sortMode === 'rating') return (b.rating || 0) - (a.rating || 0);
-      if (sortMode === 'year') return Number(b.year || 0) - Number(a.year || 0);
-      return (b.addedAt || 0) - (a.addedAt || 0);
+      if (sortMode === 'rating') return (b.primary.rating || 0) - (a.primary.rating || 0);
+      if (sortMode === 'year') return Number(b.primary.year || 0) - Number(a.primary.year || 0);
+      if (sortMode === 'title') return a.primary.title.localeCompare(b.primary.title, 'zh-CN');
+      return (b.primary.addedAt || 0) - (a.primary.addedAt || 0);
     });
-  }, [libraryItems, driveFilter, typeFilter, genreFilter, sortMode]);
+  }, [
+    mergedGroups,
+    driveFilter,
+    typeFilter,
+    watchFilter,
+    genreFilter,
+    letterFilter,
+    sortMode,
+    watchedIdSet,
+  ]);
+
+  const filteredLibraryItems = useMemo(
+    () => filteredGroups.map((g) => g.primary),
+    [filteredGroups]
+  );
+
+  const availableLetters = useMemo(() => {
+    const set = new Set<string>();
+    mergedGroups.forEach((g) => set.add(getTitleIndexLetter(g.primary.title)));
+    return Array.from(set).sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
+  }, [mergedGroups]);
 
   const handlePlayHero = (item: LibraryItemWithEpisodes) => {
     const media = libraryItemToMedia(item);
@@ -316,6 +413,19 @@ export const Home: React.FC = () => {
       if (res?.message) {
         showToast(res.message, res.phase === 'error' ? 'warning' : 'success');
       }
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchSetWatched = async (watched: boolean) => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || !window.prismApi || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const count = await window.prismApi.library.setWatched(ids, watched);
+      await refreshLibrary();
+      showToast(`已将 ${count} 部影片标记为${watched ? '已看' : '未看'}`, 'success');
     } finally {
       setBatchBusy(false);
     }
@@ -546,6 +656,37 @@ export const Home: React.FC = () => {
 
                 {/* 右侧：排序 + 操作按钮 */}
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() =>
+                      setWatchFilter((prev) =>
+                        prev === 'all' ? 'unwatched' : prev === 'unwatched' ? 'watched' : 'all'
+                      )
+                    }
+                    title="循环筛选：全部 / 仅看未看 / 仅看已看"
+                    className={`h-8 px-2.5 rounded-lg border text-xs flex items-center gap-1 transition-colors ${
+                      watchFilter !== 'all'
+                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200 font-medium'
+                        : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08] text-zinc-300'
+                    }`}
+                  >
+                    {watchFilter === 'unwatched' ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        仅未看
+                      </>
+                    ) : watchFilter === 'watched' ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        仅已看
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5 opacity-60" />
+                        观看态
+                      </>
+                    )}
+                  </button>
+
                   <select
                     value={sortMode}
                     onChange={(e) => setSortMode(e.target.value as SortMode)}
@@ -559,6 +700,9 @@ export const Home: React.FC = () => {
                     </option>
                     <option value="year" className="bg-zinc-900">
                       上映年份
+                    </option>
+                    <option value="title" className="bg-zinc-900">
+                      按片名 A-Z
                     </option>
                   </select>
 
@@ -627,12 +771,42 @@ export const Home: React.FC = () => {
                 </div>
               )}
 
-              {/* 海报网格 */}
-              {filteredLibraryItems.length > 0 ? (
+              {/* P2：当影片较多时展示 A-Z 首字母快速定位条 */}
+              {mergedGroups.length >= 16 && availableLetters.length > 3 && (
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 text-[11px]">
+                  <button
+                    onClick={() => setLetterFilter('ALL')}
+                    className={`px-2 py-0.5 rounded-md font-medium shrink-0 transition-colors ${
+                      letterFilter === 'ALL'
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    全部字母
+                  </button>
+                  {availableLetters.map((ch) => (
+                    <button
+                      key={ch}
+                      onClick={() => setLetterFilter((prev) => (prev === ch ? 'ALL' : ch))}
+                      className={`w-6 h-6 rounded-md font-mono shrink-0 flex items-center justify-center transition-colors ${
+                        letterFilter === ch
+                          ? 'bg-sky-500 text-white font-semibold'
+                          : 'bg-white/[0.03] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100'
+                      }`}
+                    >
+                      {ch}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* 海报网格（同片多版本已自动合并，支持已看角标与多选管理） */}
+              {filteredGroups.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-5">
-                  {filteredLibraryItems.map((item, cardIdx) => {
+                  {filteredGroups.map(({ primary: item, versions }, cardIdx) => {
                     const drive = detectLibraryItemDrive(item);
                     const isSelected = manageMode && selectedIds.has(item.id);
+                    const isWatched = versions.some((v) => watchedIdSet.has(v.id));
                     return (
                     <button
                       key={item.id}
@@ -640,7 +814,7 @@ export const Home: React.FC = () => {
                         if (manageMode) {
                           handleToggleCardSelect(cardIdx, item.id, e.shiftKey);
                         } else {
-                          openLibraryDetail(item);
+                          openLibraryDetail(item, versions);
                         }
                       }}
                       onContextMenu={(e) => {
@@ -650,7 +824,7 @@ export const Home: React.FC = () => {
                       title={
                         manageMode
                           ? '点击勾选 / 取消勾选，按住 Shift 可连续多选'
-                          : `[${drive.label}] 点击查看详情，右键可重匹配 TMDB 或改名`
+                          : `[${drive.label}${versions.length > 1 ? ` · 共${versions.length}版本` : ''}] 点击查看详情，右键可重匹配/标记已看/改名`
                       }
                       className="group flex flex-col text-left focus:outline-none"
                     >
@@ -693,7 +867,7 @@ export const Home: React.FC = () => {
                           </div>
                         )}
 
-                        {/* 左上角：多选复选框 或 所属网盘微标 */}
+                        {/* 左上角：多选复选框 或 所属网盘/多版本微标 */}
                         {manageMode ? (
                           <span
                             className={`absolute top-2.5 left-2.5 w-6 h-6 rounded-lg flex items-center justify-center border shadow-md transition-colors ${
@@ -705,11 +879,26 @@ export const Home: React.FC = () => {
                             <Check className="w-4 h-4 stroke-[2.8]" />
                           </span>
                         ) : (
-                          <span
-                            className={`absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded-md backdrop-blur-md text-[10px] font-medium border ${drive.badgeClass}`}
-                          >
-                            {drive.shortLabel}
-                          </span>
+                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md backdrop-blur-md text-[10px] font-medium border ${drive.badgeClass}`}
+                            >
+                              {drive.shortLabel}
+                            </span>
+                            {versions.length > 1 && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur-md text-[10px] font-semibold text-sky-200 border border-sky-400/35">
+                                {versions.length}版
+                              </span>
+                            )}
+                            {isWatched && (
+                              <span
+                                title="已观看"
+                                className="w-5 h-5 rounded-md bg-emerald-500/85 text-white flex items-center justify-center shadow"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                              </span>
+                            )}
+                          </div>
                         )}
 
                         {/* 右上角：精致评分徽章 */}
@@ -770,6 +959,8 @@ export const Home: React.FC = () => {
                         onClick={() => {
                           setDriveFilter('all');
                           setTypeFilter('all');
+                          setWatchFilter('all');
+                          setLetterFilter('ALL');
                           setGenreFilter('全部');
                         }}
                         className="h-8 px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200"
@@ -822,6 +1013,29 @@ export const Home: React.FC = () => {
           >
             <Edit3 className="w-3.5 h-3.5 text-amber-400" />
             自定义修改显示片名
+          </button>
+          <button
+            onClick={async () => {
+              const target = contextMenu.item;
+              const nextWatched = !watchedIdSet.has(target.id);
+              setContextMenu(null);
+              await window.prismApi?.library.setWatched([target.id], nextWatched);
+              await refreshLibrary();
+              showToast(`已将《${target.title}》标为${nextWatched ? '已看' : '未看'}`, 'success');
+            }}
+            className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-emerald-500/20 hover:text-emerald-200 flex items-center gap-2"
+          >
+            {watchedIdSet.has(contextMenu.item.id) ? (
+              <>
+                <EyeOff className="w-3.5 h-3.5 text-zinc-400" />
+                标记为未看
+              </>
+            ) : (
+              <>
+                <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                标记为已看
+              </>
+            )}
           </button>
           <button
             onClick={() => {
@@ -932,6 +1146,15 @@ export const Home: React.FC = () => {
             className="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200"
           >
             反选
+          </button>
+
+          <button
+            onClick={() => void handleBatchSetWatched(true)}
+            disabled={selectedIds.size === 0 || batchBusy}
+            className="h-7 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 disabled:opacity-45 text-emerald-200 flex items-center gap-1"
+          >
+            <Eye className="w-3 h-3" />
+            标为已看
           </button>
 
           <button

@@ -7,6 +7,7 @@ import { Sidebar } from '@/components/Sidebar';
 import { MiniPlayerBar } from '@/components/MiniPlayerBar';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { ShortcutOverlay } from '@/components/ShortcutOverlay';
+import { SpotlightSearchModal } from '@/components/SpotlightSearchModal';
 import { Home } from '@/pages/Home';
 import { Search } from '@/pages/Search';
 import { Detail } from '@/pages/Detail';
@@ -19,10 +20,16 @@ import { ResourceCatalog } from '@/pages/ResourceCatalog';
 const AppShell: React.FC = () => {
   const { setShowShortcuts, playLocalOrUrl, toast, showToast } = useApp();
   const [draggingOver, setDraggingOver] = useState(false);
+  const [showSpotlight, setShowSpotlight] = useState(false);
 
-  // 全局 ? 键打开快捷键速查浮层
+  // 全局 ? 键打开快捷键速查浮层，Ctrl+K 唤出 Spotlight 居中全站速查命令面板
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowSpotlight((v) => !v);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -35,6 +42,7 @@ const AppShell: React.FC = () => {
         setShowShortcuts((v) => !v);
       } else if (e.key === 'Escape') {
         setShowShortcuts(false);
+        setShowSpotlight(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -84,7 +92,7 @@ const AppShell: React.FC = () => {
       }}
       onDrop={handleGlobalDrop}
     >
-      <TitleBar />
+      <TitleBar onOpenSpotlight={() => setShowSpotlight(true)} />
       <UpdateBanner />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -108,6 +116,7 @@ const AppShell: React.FC = () => {
 
       <MiniPlayerBar />
       <ShortcutOverlay />
+      <SpotlightSearchModal open={showSpotlight} onClose={() => setShowSpotlight(false)} />
 
       {/* 全局拖入视频/流地址半透明指示层 */}
       {draggingOver && (

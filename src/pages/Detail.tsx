@@ -53,6 +53,14 @@ export const Detail: React.FC = () => {
       setAmbientRgb(rgb)
     );
 
+    // P0 详情页零感预热：用户看简介时后台静默预解析 302 直链 + 预读前 2MB 热区 + 持久化音轨/章节探测
+    if (window.prismApi && firstRouteEps.length > 0) {
+      const targetEp = firstRouteEps[0];
+      if (targetEp.isWebDav && targetEp.sourceId && /^https?:\/\//i.test(targetEp.url)) {
+        void window.prismApi.webdav.warmUp(targetEp.sourceId, targetEp.url).catch(() => {});
+      }
+    }
+
     if (!selectedDetailMedia.isLibraryItem) {
       void window.prismApi?.tmdb
         .scrape(selectedDetailMedia.title, selectedDetailMedia.year)
@@ -265,12 +273,14 @@ export const Detail: React.FC = () => {
                   </span>
                 ))}
                 {displayGenres.slice(0, 4).map((g) => (
-                  <span
+                  <button
                     key={g}
-                    className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[11px] text-zinc-300"
+                    onClick={() => navigate(`/search?q=${encodeURIComponent(g)}`)}
+                    title={`搜索「${g}」相关影片`}
+                    className="px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-sky-500/25 hover:text-sky-200 text-[11px] text-zinc-300 transition-colors"
                   >
                     {g}
-                  </span>
+                  </button>
                 ))}
               </div>
 
@@ -343,13 +353,30 @@ export const Detail: React.FC = () => {
         {allEpisodes.length > 0 && (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 <h2 className="text-sm font-semibold text-zinc-100">
                   {selectedDetailMedia.mediaType === 'tv' ? '分季选集' : '播放文件'}
                   <span className="text-zinc-500 font-normal ml-1.5">
                     ({displayedEpisodes.length})
                   </span>
                 </h2>
+                {routes.length > 1 && (
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+                    {routes.map((r, rIdx) => (
+                      <button
+                        key={r.id}
+                        onClick={() => setSelectedRouteIdx(rIdx)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                          selectedRouteIdx === rIdx
+                            ? 'bg-violet-500 text-white'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        {r.routeName}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {seasons.length > 1 && (
                   <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
                     {seasons.map((s) => (
@@ -451,9 +478,11 @@ export const Detail: React.FC = () => {
             </div>
             <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar">
               {displayCast.slice(0, 12).map((actor, idx) => (
-                <div
+                <button
                   key={`${actor.name}_${idx}`}
-                  className="w-28 shrink-0 rounded-2xl cinema-card p-2.5 text-center"
+                  onClick={() => navigate(`/search?q=${encodeURIComponent(actor.name)}`)}
+                  title={`点击搜索「${actor.name}」参演的全部影片`}
+                  className="w-28 shrink-0 rounded-2xl cinema-card hover:border-sky-400/45 hover:-translate-y-0.5 p-2.5 text-center transition-all focus:outline-none group"
                 >
                   <div className="w-16 h-16 mx-auto rounded-full overflow-hidden bg-zinc-800 mb-2 border border-white/10">
                     {actor.profilePath ? (
@@ -461,7 +490,7 @@ export const Detail: React.FC = () => {
                         src={actor.profilePath}
                         alt={actor.name}
                         loading="lazy"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-xs text-zinc-500">
@@ -469,13 +498,15 @@ export const Detail: React.FC = () => {
                       </div>
                     )}
                   </div>
-                  <div className="text-xs font-medium text-zinc-100 truncate">{actor.name}</div>
+                  <div className="text-xs font-medium text-zinc-100 group-hover:text-sky-300 truncate">
+                    {actor.name}
+                  </div>
                   {actor.character && (
                     <div className="text-[10px] text-zinc-500 truncate mt-0.5">
                       {actor.character}
                     </div>
                   )}
-                </div>
+                </button>
               ))}
             </div>
           </section>

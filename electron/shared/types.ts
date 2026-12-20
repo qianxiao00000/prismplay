@@ -175,10 +175,14 @@ export interface MediaPreference {
   subtitleBottomPx: number;
   subtitleColor?: string;
   subtitleBgOpacity?: number;
+  subtitlePreset?: 'cinema' | 'glass' | 'vintage';
   aspectRatio: '16:9' | '21:9' | 'default' | 'fill';
   brightness: number;
   contrast: number;
   saturate: number;
+  hdrBoost?: boolean;
+  rotationDeg?: 0 | 90 | 180 | 270;
+  mirrorX?: boolean;
   preferredRouteId?: string;
   preferredAudioTrack?: string;
   preferredAudioIndex?: number;
@@ -210,6 +214,9 @@ export interface AppSettings {
   autoCheckUpdate: boolean;
   defaultPlaybackRate: number;
   autoSkipIntroOutro: boolean;
+  quarkPreferFastStream?: boolean;
+  ambientGlowEnabled?: boolean;
+  localMediaDirs?: string[];
   sheetBookmarks: SheetBookmark[];
   resourceSheetUrl: string;
   quarkDefaultDirId: string;
@@ -263,6 +270,8 @@ export interface LibraryItemWithEpisodes {
   addedAt: number;
   updatedAt: number;
   matched: boolean;
+  watched?: boolean;
+  sourceType?: 'webdav' | 'local';
   episodes: LibraryEpisodeRecord[];
 }
 
@@ -364,6 +373,13 @@ export interface ProbedSubtitleTrack {
   textBased: boolean;
 }
 
+export interface MediaChapter {
+  index: number;
+  title: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface MediaProbeResult {
   available: boolean;
   durationSec: number;
@@ -371,6 +387,17 @@ export interface MediaProbeResult {
   needsAudioTranscode: boolean;
   audioTracks: ProbedAudioTrack[];
   subtitleTracks: ProbedSubtitleTrack[];
+  chapters?: MediaChapter[];
+}
+
+export interface OnlineSubtitleCandidate {
+  id: string;
+  name: string;
+  lang: string;
+  ext: string;
+  downloadUrl: string;
+  source: string;
+  score?: number;
 }
 
 export interface ActivePlaybackSession {

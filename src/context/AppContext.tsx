@@ -69,7 +69,7 @@ interface AppContextValue {
   removeFavorite: (mediaKey: string) => Promise<void>;
   clearFavorites: () => Promise<void>;
   openDetail: (media: AggregatedMediaItem) => void;
-  openLibraryDetail: (item: LibraryItemWithEpisodes) => void;
+  openLibraryDetail: (item: LibraryItemWithEpisodes, mergedVersions?: LibraryItemWithEpisodes[]) => void;
   openPlayer: (session: ActivePlaybackSession) => void;
   playLocalOrUrl: (target: string, displayName?: string) => void;
 }
@@ -92,6 +92,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdate: true,
   defaultPlaybackRate: 1,
   autoSkipIntroOutro: false,
+  quarkPreferFastStream: true,
+  ambientGlowEnabled: true,
+  localMediaDirs: [],
   sheetBookmarks: [],
   resourceSheetUrl: 'https://docs.qq.com/sheet/DYmRQcGJxeUVEZkVL?tab=000001',
   quarkDefaultDirId: '',
@@ -99,29 +102,49 @@ const DEFAULT_SETTINGS: AppSettings = {
   baiduDefaultDirPath: '/PrismPlay',
 };
 
-export function libraryItemToMedia(item: LibraryItemWithEpisodes): AggregatedMediaItem {
-  // 按季组织或合并成标准线路（便于在详情页分季选择和播放器顺畅连播）
-  const route: RouteItem = {
-    id: `${item.sourceId}__lib__${item.id}`,
-    sourceId: item.sourceId,
-    sourceName: item.sourceName,
-    routeName: `WebDAV 原画 (${item.sourceName})`,
-    quality: item.specs[0] || '原画',
-    episodes: item.episodes.map((ep, idx) => ({
-      id: ep.id,
-      title: ep.title,
-      url: ep.rawUrl,
-      episodeNumber: ep.episodeNumber,
-      seasonNumber: ep.seasonNumber,
-      overview: ep.overview,
-      stillUrl: ep.stillUrl,
-      specs: ep.specs,
-      isWebDav: true,
-      sourceId: ep.sourceId,
-      subtitles: ep.subtitles || [],
-      index: idx,
-    })),
-  };
+export function libraryItemToMedia(
+  item: LibraryItemWithEpisodes,
+  mergedVersions?: LibraryItemWithEpisodes[]
+): AggregatedMediaItem {
+  const versionList =
+    mergedVersions && mergedVersions.length > 1
+      ? mergedVersions
+      : [item];
+
+  // 将同片多版本（例如 夸克 4K + 百度 1080P + 本地硬盘）合并为同一部详情页的多条版本线路
+  const routes: RouteItem[] = versionList.map((ver) => {
+    const isLocal =
+      ver.sourceType === 'local' ||
+      ver.sourceId === 'local_disk' ||
+      ver.episodes[0]?.rawUrl?.startsWith('file://');
+    const qualityTag = ver.specs[0] || (isLocal ? '本地原画' : '原画');
+    return {
+      id: `${ver.sourceId}__lib__${ver.id}`,
+      sourceId: ver.sourceId,
+      sourceName: ver.sourceName,
+      routeName: isLocal
+        ? `本地硬盘 · ${qualityTag}`
+        : `${ver.sourceName} · ${qualityTag}`,
+      quality: qualityTag,
+      episodes: ver.episodes.map((ep, idx) => ({
+        id: ep.id,
+        title: ep.title,
+        url: ep.rawUrl,
+        episodeNumber: ep.episodeNumber,
+        seasonNumber: ep.seasonNumber,
+        overview: ep.overview,
+        stillUrl: ep.stillUrl,
+        specs: ep.specs,
+        isWebDav: !isLocal,
+        sourceId: ep.sourceId,
+        subtitles: ep.subtitles || [],
+        index: idx,
+      })),
+    };
+  });
+
+  const mergedSpecs = Array.from(new Set(versionList.flatMap((v) => v.specs || [])));
+  const sourceNames = Array.from(new Set(versionList.map((v) => v.sourceName)));
 
   return {
     mediaKey: item.id,
@@ -134,20 +157,20 @@ export function libraryItemToMedia(item: LibraryItemWithEpisodes): AggregatedMed
     year: item.year,
     rating: item.rating,
     genres: item.genres,
-    specs: item.specs,
+    specs: mergedSpecs,
     cast: item.cast,
     type: item.mediaType === 'tv' ? '剧集' : '电影',
     remark:
       item.mediaType === 'tv'
         ? `共 ${item.episodes.length} 集`
-        : item.specs.slice(0, 2).join(' · ') || 'WebDAV',
-    quality: item.specs[0] || '原画',
+        : mergedSpecs.slice(0, 2).join(' · ') || '原画',
+    quality: mergedSpecs[0] || '原画',
     overview: item.overview,
     sourceId: item.sourceId,
-    sourceName: item.sourceName,
+    sourceName: sourceNames.join(' / '),
     vodId: item.id,
-    sourceNames: [item.sourceName],
-    routes: [route],
+    sourceNames,
+    routes,
   };
 }
 
@@ -406,8 +429,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const openLibraryDetail = useCallback(
-    (item: LibraryItemWithEpisodes) => {
-      setSelectedDetailMedia(libraryItemToMedia(item));
+    (item: LibraryItemWithEpisodes, mergedVersions?: LibraryItemWithEpisodes[]) => {
+      setSelectedDetailMedia(libraryItemToMedia(item, mergedVersions));
       navigate('/detail');
     },
     [navigate]

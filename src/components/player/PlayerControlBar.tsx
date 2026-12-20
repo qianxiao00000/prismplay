@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
   Check,
+  Download,
   FolderOpen,
+  Globe,
   ListVideo,
   Loader2,
   Maximize,
@@ -13,6 +15,7 @@ import {
   Ratio,
   RotateCcw,
   RotateCw,
+  Search,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -23,7 +26,9 @@ import {
 } from 'lucide-react';
 import {
   ExternalSubtitleTrack,
+  MediaChapter,
   MediaPreference,
+  OnlineSubtitleCandidate,
   ProbedAudioTrack,
   ProbedSubtitleTrack,
 } from '@/types/media';
@@ -45,8 +50,13 @@ export interface PlayerControlBarProps {
   hasPrevEpisode: boolean;
   hasNextEpisode: boolean;
   aspectRatio: MediaPreference['aspectRatio'];
-  // 字幕快捷菜单数据
+  mediaTitle?: string;
+  chapters?: MediaChapter[];
+  abLoop?: { a: number | null; b: number | null };
+  // 字幕快捷菜单数据（含双字幕与云端搜字幕）
   subtitleName: string | null;
+  secondarySubtitleName?: string | null;
+  subtitlePreset?: MediaPreference['subtitlePreset'];
   subtitleOffsetSec: number;
   subtitleFontSize: number;
   subtitleBottomPx: number;
@@ -59,6 +69,12 @@ export interface PlayerControlBarProps {
   ffmpegSubtitles: ProbedSubtitleTrack[];
   activeFfmpegSubIndex: number | null;
   extractingSubIndex: number | null;
+  onSelectSecondaryWebDavSubtitle?: (track: ExternalSubtitleTrack) => void;
+  onMountOnlineSubtitle?: (
+    candidate: OnlineSubtitleCandidate,
+    slot: 'primary' | 'secondary'
+  ) => Promise<void>;
+  onClearSecondarySubtitle?: () => void;
   // 音轨快捷菜单数据
   embeddedAudioTracks: EmbeddedTrackInfo[];
   activeAudioTrackId: string | null;
@@ -112,7 +128,12 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   hasPrevEpisode,
   hasNextEpisode,
   aspectRatio,
+  mediaTitle = '',
+  chapters = [],
+  abLoop,
   subtitleName,
+  secondarySubtitleName,
+  subtitlePreset,
   subtitleOffsetSec,
   subtitleFontSize,
   subtitleBottomPx,
@@ -125,6 +146,9 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   ffmpegSubtitles,
   activeFfmpegSubIndex,
   extractingSubIndex,
+  onSelectSecondaryWebDavSubtitle,
+  onMountOnlineSubtitle,
+  onClearSecondarySubtitle,
   embeddedAudioTracks,
   activeAudioTrackId,
   ffmpegAudioTracks,
@@ -159,6 +183,33 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   const [dragSec, setDragSec] = useState(0);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const [showRemaining, setShowRemaining] = useState(false);
+
+  // 云端在线搜字幕弹窗内状态
+  const [subSearchMode, setSubSearchMode] = useState(false);
+  const [subSearchKw, setSubSearchKw] = useState('');
+  const [subSearching, setSubSearching] = useState(false);
+  const [subOnlineList, setSubOnlineList] = useState<OnlineSubtitleCandidate[]>([]);
+  const [subOnlineMsg, setSubOnlineMsg] = useState('');
+  const [subDownloadingId, setSubDownloadingId] = useState<string | null>(null);
+
+  const handleSearchOnlineSubs = async (overrideKw?: string) => {
+    const q = (overrideKw ?? subSearchKw ?? mediaTitle).trim();
+    if (!q || !window.prismApi) return;
+    setSubSearchKw(q);
+    setSubSearching(true);
+    setSubOnlineMsg('');
+    try {
+      const res = await window.prismApi.subtitles.searchOnline(q);
+      setSubOnlineList(res.items || []);
+      if (!res.ok || res.items.length === 0) {
+        setSubOnlineMsg(res.message || '未找到匹配字幕，可尝试缩短片名关键词');
+      }
+    } catch {
+      setSubOnlineMsg('云端字幕搜索失败，请检查网络连接');
+    } finally {
+      setSubSearching(false);
+    }
+  };
 
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const displayTime = dragging ? dragSec : Math.max(0, currentTime);
@@ -291,10 +342,33 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
       )}
 
       {activePopover === 'subtitle' && (
-        <div className="absolute right-16 bottom-20 z-40 w-80 max-h-96 overflow-y-auto p-3 rounded-xl bg-[#141720]/95 backdrop-blur-xl border border-white/15 shadow-2xl space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-white">字幕快捷切换</span>
-            <div className="flex items-center gap-1.5">
+        <div className="absolute right-16 bottom-20 z-40 w-[340px] max-h-[430px] overflow-y-auto p-3 rounded-xl bg-[#141720]/95 backdrop-blur-xl border border-white/15 shadow-2xl space-y-3">
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.06] text-[11px]">
+              <button
+                onClick={() => setSubSearchMode(false)}
+                className={`px-2 py-0.5 rounded-md transition-colors ${
+                  !subSearchMode ? 'bg-sky-500 text-white font-medium' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                字幕轨道
+              </button>
+              <button
+                onClick={() => {
+                  setSubSearchMode(true);
+                  if (subOnlineList.length === 0 && !subSearching && mediaTitle) {
+                    void handleSearchOnlineSubs(mediaTitle);
+                  }
+                }}
+                className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-colors ${
+                  subSearchMode ? 'bg-sky-500 text-white font-medium' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                云端搜字幕
+              </button>
+            </div>
+            <div className="flex items-center gap-1">
               <button
                 onClick={() => {
                   onPickLocalSubtitle();
@@ -303,7 +377,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
                 className="h-6 px-2 rounded-md bg-white/10 hover:bg-white/15 text-[11px] text-zinc-200 flex items-center gap-1"
               >
                 <FolderOpen className="w-3 h-3" />
-                本地导入
+                本地
               </button>
               {hasActiveSubtitle && (
                 <button
@@ -313,11 +387,154 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
                   }}
                   className="h-6 px-2 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-[11px] text-rose-200"
                 >
-                  关闭字幕
+                  关闭
                 </button>
               )}
             </div>
           </div>
+
+          {subSearchMode ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={subSearchKw}
+                  onChange={(e) => setSubSearchKw(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleSearchOnlineSubs();
+                  }}
+                  placeholder="输入片名/英文名搜在线字幕…"
+                  className="flex-1 h-7 px-2.5 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] text-zinc-100 focus:outline-none focus:border-sky-400/60"
+                />
+                <button
+                  onClick={() => void handleSearchOnlineSubs()}
+                  disabled={subSearching}
+                  className="h-7 px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-[11px] text-white flex items-center gap-1 shrink-0"
+                >
+                  {subSearching ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Search className="w-3 h-3" />
+                  )}
+                  搜索
+                </button>
+              </div>
+
+              {subSearching ? (
+                <div className="py-6 flex items-center justify-center gap-2 text-[11px] text-zinc-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                  正在云端字幕库匹配…
+                </div>
+              ) : subOnlineList.length > 0 ? (
+                <div className="space-y-1 max-h-60 overflow-y-auto">
+                  {subOnlineList.map((cand) => {
+                    const busy = subDownloadingId === cand.id;
+                    return (
+                      <div
+                        key={cand.id}
+                        className="p-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] text-zinc-100 truncate">{cand.name}</div>
+                          <div className="flex items-center gap-1.5 mt-0.5 text-[10px]">
+                            <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-200">
+                              {cand.lang}
+                            </span>
+                            <span className="uppercase text-zinc-500">{cand.ext}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            disabled={busy || !onMountOnlineSubtitle}
+                            onClick={async () => {
+                              if (!onMountOnlineSubtitle) return;
+                              setSubDownloadingId(cand.id);
+                              try {
+                                await onMountOnlineSubtitle(cand, 'primary');
+                              } finally {
+                                setSubDownloadingId(null);
+                              }
+                            }}
+                            className="h-6 px-2 rounded bg-sky-500/85 hover:bg-sky-400 text-[10px] text-white flex items-center gap-0.5"
+                          >
+                            {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                            主字幕
+                          </button>
+                          <button
+                            disabled={busy || !onMountOnlineSubtitle}
+                            onClick={async () => {
+                              if (!onMountOnlineSubtitle) return;
+                              setSubDownloadingId(cand.id);
+                              try {
+                                await onMountOnlineSubtitle(cand, 'secondary');
+                              } finally {
+                                setSubDownloadingId(null);
+                              }
+                            }}
+                            title="挂载为副字幕，与主字幕双语同屏显示"
+                            className="h-6 px-1.5 rounded bg-violet-500/25 hover:bg-violet-500/40 text-[10px] text-violet-200"
+                          >
+                            +副
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-5 text-center text-[11px] text-zinc-500">
+                  {subOnlineMsg || '输入片名点击搜索即可免下载挂载中英字幕'}
+                </div>
+              )}
+            </div>
+          ) : (
+          <>
+          {/* 3 套一键字幕视觉预设 */}
+          <div className="grid grid-cols-3 gap-1 text-[10px]">
+            {(
+              [
+                {
+                  id: 'cinema',
+                  label: '影院无框描边',
+                  patch: { subtitlePreset: 'cinema' as const, subtitleColor: '#FFFFFF', subtitleBgOpacity: 0 },
+                },
+                {
+                  id: 'glass',
+                  label: '毛玻璃胶囊',
+                  patch: { subtitlePreset: 'glass' as const, subtitleColor: '#FFFFFF', subtitleBgOpacity: 0.56 },
+                },
+                {
+                  id: 'vintage',
+                  label: '暖黄胶片',
+                  patch: { subtitlePreset: 'vintage' as const, subtitleColor: '#FDE047', subtitleBgOpacity: 0.35 },
+                },
+              ]
+            ).map((p) => (
+              <button
+                key={p.id}
+                onClick={() => onChangeSubtitleStyle(p.patch)}
+                className={`py-1 rounded-lg border transition-colors ${
+                  subtitlePreset === p.id
+                    ? 'bg-sky-500/25 border-sky-400/50 text-sky-200 font-medium'
+                    : 'bg-white/[0.04] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          {secondarySubtitleName && (
+            <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-violet-500/15 border border-violet-400/30 text-[11px]">
+              <span className="truncate text-violet-200">双语副字幕：{secondarySubtitleName}</span>
+              <button
+                onClick={() => onClearSecondarySubtitle?.()}
+                className="text-[10px] text-rose-300 hover:text-rose-200 shrink-0 ml-2"
+              >
+                关闭副轨
+              </button>
+            </div>
+          )}
 
           {/* 快捷样式精调：字号 / 底部位置 / 颜色 / 底框 */}
           <div className="p-2.5 rounded-lg bg-white/[0.04] border border-white/[0.06] space-y-2 text-[11px]">
@@ -429,21 +646,31 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
               {webDavSubtitles.map((sub) => {
                 const active = activeWebDavSubtitleUrl === sub.url;
                 return (
-                  <button
-                    key={sub.url}
-                    onClick={() => {
-                      onSelectWebDavSubtitle(sub);
-                      onChangePopover('none');
-                    }}
-                    className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
-                      active
-                        ? 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-100 font-medium'
-                        : 'bg-white/[0.03] hover:bg-white/10 text-zinc-200'
-                    }`}
-                  >
-                    <span className="truncate">{sub.name}</span>
-                    {active && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                  </button>
+                  <div key={sub.url} className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        onSelectWebDavSubtitle(sub);
+                        onChangePopover('none');
+                      }}
+                      className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between gap-2 transition-colors ${
+                        active
+                          ? 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-100 font-medium'
+                          : 'bg-white/[0.03] hover:bg-white/10 text-zinc-200'
+                      }`}
+                    >
+                      <span className="truncate">{sub.name}</span>
+                      {active && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    </button>
+                    {onSelectSecondaryWebDavSubtitle && (
+                      <button
+                        onClick={() => onSelectSecondaryWebDavSubtitle(sub)}
+                        title="设为副字幕（开启中英双字幕同屏）"
+                        className="h-7 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/30 text-[10px] text-violet-200 shrink-0"
+                      >
+                        +副
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -514,9 +741,11 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
             ffmpegSubtitles.filter((s) => s.textBased).length === 0 &&
             embeddedSubtitles.length === 0 && (
               <div className="py-3 text-center text-[11px] text-zinc-400">
-                未在网盘同目录检测到外挂字幕，可直接拖入本地 .srt/.ass 字幕或点击上方「本地导入」
+                未在同目录检测到外挂字幕，可点击上方「云端搜字幕」一键匹配或直接拖入本地字幕
               </div>
             )}
+          </>
+          )}
         </div>
       )}
 
@@ -539,15 +768,24 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
           setDragging(true);
         }}
       >
-        {/* 悬停/拖动时间预览气泡 */}
-        {hoverRatio !== null && safeDuration > 0 && (
-          <div
-            className="pointer-events-none absolute -top-8 -translate-x-1/2 px-2.5 py-1 rounded-lg bg-zinc-950/95 border border-white/20 text-[11px] font-mono font-semibold text-white shadow-xl tabular-nums"
-            style={{ left: `${Math.min(96, Math.max(4, hoverRatio * 100))}%` }}
-          >
-            {formatDuration(hoverRatio * safeDuration)}
-          </div>
-        )}
+        {/* 悬停/拖动时间与章节预览气泡 */}
+        {hoverRatio !== null && safeDuration > 0 && (() => {
+          const hoverSec = hoverRatio * safeDuration;
+          const hoverChap = chapters.find((c) => hoverSec >= c.startSec && hoverSec <= c.endSec);
+          return (
+            <div
+              className="pointer-events-none absolute -top-9 -translate-x-1/2 px-2.5 py-1 rounded-lg bg-zinc-950/95 border border-white/20 text-[11px] font-mono font-semibold text-white shadow-xl tabular-nums whitespace-nowrap flex items-center gap-1.5"
+              style={{ left: `${Math.min(94, Math.max(6, hoverRatio * 100))}%` }}
+            >
+              <span>{formatDuration(hoverSec)}</span>
+              {hoverChap && (
+                <span className="font-sans font-normal text-sky-300 max-w-[140px] truncate">
+                  · {hoverChap.title}
+                </span>
+              )}
+            </div>
+          );
+        })()}
 
         {/* 背景高对比轨道 */}
         <div
@@ -560,11 +798,37 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
             className="absolute left-0 top-0 bottom-0 rounded-full bg-white/45 pointer-events-none"
             style={{ width: `${bufferedPct}%` }}
           />
+          {/* A-B 循环区间高亮 */}
+          {abLoop && abLoop.a !== null && safeDuration > 0 && (
+            <div
+              className="absolute top-0 bottom-0 bg-amber-400/75 pointer-events-none rounded-full"
+              style={{
+                left: `${Math.min(100, (abLoop.a / safeDuration) * 100)}%`,
+                width:
+                  abLoop.b !== null && abLoop.b > abLoop.a
+                    ? `${Math.min(100, ((abLoop.b - abLoop.a) / safeDuration) * 100)}%`
+                    : '3px',
+              }}
+            />
+          )}
           {/* 已播放进度（高亮度冰蓝青色发光渐变） */}
           <div
             className="absolute left-0 top-0 bottom-0 rounded-full bg-gradient-to-r from-sky-400 via-cyan-300 to-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.9)] pointer-events-none"
             style={{ width: `${progressPct}%` }}
           />
+          {/* MKV 章节微光刻度点 */}
+          {safeDuration > 0 &&
+            chapters
+              .filter((c) => c.startSec > 2 && c.startSec < safeDuration - 2)
+              .slice(0, 40)
+              .map((c) => (
+                <div
+                  key={c.index}
+                  title={`${c.title} (${formatDuration(c.startSec)})`}
+                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[3px] h-2.5 rounded-full bg-white/80 pointer-events-none"
+                  style={{ left: `${(c.startSec / safeDuration) * 100}%` }}
+                />
+              ))}
           {/* 高对比白色发光手柄圆点 */}
           <div
             className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.95),0_0_0_3px_rgba(56,189,248,0.55)] pointer-events-none transition-transform duration-150 ${
