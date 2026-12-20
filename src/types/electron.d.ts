@@ -17,6 +17,9 @@ import {
   LibraryScanProgress,
   MediaPreference,
   MediaProbeResult,
+  OnlinePanSearchResult,
+  ProxyStreamStats,
+  QuarkFastStreamResult,
   ResourceCatalogData,
   ResourceSyncProgress,
   RouteSpeedResult,
@@ -37,6 +40,7 @@ export interface PrismApi {
     toggleMiniMode: (enable?: boolean) => Promise<boolean>;
     getMiniMode: () => Promise<boolean>;
     setFullScreen: (flag: boolean) => Promise<boolean>;
+    toggleFullScreen: () => Promise<boolean>;
     isFullScreen: () => Promise<boolean>;
     onFullScreenChanged: (cb: (isFull: boolean) => void) => () => void;
     onMaximizedChanged: (cb: (isMax: boolean) => void) => () => void;
@@ -88,6 +92,10 @@ export interface PrismApi {
     getCatalog: () => Promise<ResourceCatalogData | null>;
     getSyncProgress: () => Promise<ResourceSyncProgress>;
     sync: (customUrl?: string) => Promise<ResourceCatalogData>;
+    searchOnline: (
+      keyword: string,
+      options?: { providers?: string[]; videoOnly?: boolean; refresh?: boolean }
+    ) => Promise<OnlinePanSearchResult>;
     onSyncProgress: (cb: (progress: ResourceSyncProgress) => void) => () => void;
   };
   cloud: {
@@ -104,6 +112,7 @@ export interface PrismApi {
       passcode?: string
     ) => Promise<CloudShareInspectResult>;
     transfer: (req: CloudTransferRequest) => Promise<CloudTransferResult>;
+    getQuarkFastStream: (rawUrlOrFilePath: string) => Promise<QuarkFastStreamResult>;
   };
   speed: {
     testRoutes: (
@@ -159,6 +168,7 @@ export interface PrismApi {
       sourceId: string,
       videoRawUrl: string
     ) => Promise<ExternalSubtitleTrack[]>;
+    getProxyStats: () => Promise<ProxyStreamStats>;
   };
   externalPlayer: {
     detect: () => Promise<Array<{ name: string; exePath: string }>>;

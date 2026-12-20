@@ -12,6 +12,7 @@ const prismApi = {
     getMiniMode: () => ipcRenderer.invoke('window:getMiniMode') as Promise<boolean>,
     setFullScreen: (flag: boolean) =>
       ipcRenderer.invoke('window:setFullScreen', flag) as Promise<boolean>,
+    toggleFullScreen: () => ipcRenderer.invoke('window:toggleFullScreen') as Promise<boolean>,
     isFullScreen: () => ipcRenderer.invoke('window:isFullScreen') as Promise<boolean>,
     onFullScreenChanged: (cb: (isFull: boolean) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, val: boolean) => cb(val);
@@ -79,11 +80,15 @@ const prismApi = {
     preloadSegment: (url: string) => ipcRenderer.invoke('sources:preloadSegment', url),
   },
 
-  // 本地化腾讯文档影视资源库
+  // 本地化腾讯文档影视资源库 + 全盘搜索（quanpan.xyz）
   resources: {
     getCatalog: () => ipcRenderer.invoke('resources:getCatalog'),
     getSyncProgress: () => ipcRenderer.invoke('resources:getSyncProgress'),
     sync: (customUrl?: string) => ipcRenderer.invoke('resources:sync', customUrl),
+    searchOnline: (
+      keyword: string,
+      options?: { providers?: string[]; videoOnly?: boolean; refresh?: boolean }
+    ) => ipcRenderer.invoke('resources:searchOnline', keyword, options),
     onSyncProgress: (cb: (progress: unknown) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, progress: unknown) => cb(progress);
       ipcRenderer.on('resources:syncProgress', listener);
@@ -91,7 +96,7 @@ const prismApi = {
     },
   },
 
-  // 夸克 / 百度网盘原生授权与一键导入
+  // 夸克 / 百度网盘原生授权、一键导入与夸克极速流
   cloud: {
     getAccountStatuses: () => ipcRenderer.invoke('cloud:getAccountStatuses'),
     login: (provider: 'quark' | 'baidu') => ipcRenderer.invoke('cloud:login', provider),
@@ -101,6 +106,8 @@ const prismApi = {
     inspectShare: (provider: 'quark' | 'baidu', shareUrl: string, passcode?: string) =>
       ipcRenderer.invoke('cloud:inspectShare', provider, shareUrl, passcode),
     transfer: (req: unknown) => ipcRenderer.invoke('cloud:transfer', req),
+    getQuarkFastStream: (rawUrlOrFilePath: string) =>
+      ipcRenderer.invoke('cloud:getQuarkFastStream', rawUrlOrFilePath),
   },
 
   // 线路并发测速
@@ -156,6 +163,7 @@ const prismApi = {
     ) => ipcRenderer.invoke('webdav:fetchSubtitle', sourceId, subtitleUrl, name, ext, forceRefresh),
     discoverSubtitles: (sourceId: string, videoRawUrl: string) =>
       ipcRenderer.invoke('webdav:discoverSubtitles', sourceId, videoRawUrl),
+    getProxyStats: () => ipcRenderer.invoke('webdav:getProxyStats'),
   },
 
   // 截图与本地文件

@@ -8,8 +8,11 @@ import {
   CloudShareInspectResult,
   CloudTransferRequest,
   CloudTransferResult,
+  QuarkFastStreamResult,
+  QuarkPlayVariant,
 } from '../shared/types';
 import { storeService } from './storeService';
+import { webdavProxyService } from './webdavProxyService';
 
 const AUTH_PARTITION = 'persist:prism-cloud-auth';
 
@@ -83,6 +86,10 @@ function httpsRequest(
 
 function getAuthSession() {
   return session.fromPartition(AUTH_PARTITION);
+}
+
+export async function getQuarkAuthCookieHeader(): Promise<string> {
+  return getCookieStringForUrl('https://pan.quark.cn');
 }
 
 async function getCookieStringForUrl(url: string): Promise<string> {
@@ -1077,6 +1084,166 @@ class CloudTransferService {
       savedNames: chosenFiles.map((f) => f.server_filename),
       message: `已将 ${chosenFiles.length} 个项目保存到百度网盘「${targetDirPath}」`,
     };
+  }
+
+  /**
+   * 方案 A：通过夸克官方云端转码接口 (file/v2/play) 获取 m3u8 极速流畅流（4K/超清/高清/流畅）
+   * 不走 Alist 慢速原盘中转、不走本地 FFmpeg，非 SVIP 也能 1–2 秒秒开不卡
+   */
+  async getQuarkFastPlayStream(rawUrlOrFilePath: string): Promise<QuarkFastStreamResult> {
+    const cookie = await getCookieStringForUrl('https://pan.quark.cn');
+    if (!cookie) {
+      return {
+        ok: false,
+        variants: [],
+        needLogin: true,
+        message: '请先在「资源库 → 绑定网盘」登录夸克账号后使用极速流畅流',
+      };
+    }
+
+    let fileName = '';
+    try {
+      const cleaned = rawUrlOrFilePath.split('?')[0].split('#')[0];
+      const parts = cleaned.split('/').filter(Boolean);
+      fileName = decodeURIComponent(parts[parts.length - 1] || '');
+    } catch {
+      fileName = rawUrlOrFilePath;
+    }
+
+    if (!fileName) {
+      return { ok: false, variants: [], message: '无法从播放地址识别文件名' };
+    }
+
+    const baseName = fileName.replace(/\.[^.]+$/, '');
+    const searchKey = baseName.slice(0, 60);
+
+    try {
+      const searchUrl = `https://drive-pc.quark.cn/1/clouddrive/file/search?pr=ucpro&fr=pc&q=${encodeURIComponent(
+        searchKey
+      )}&_page=1&_size=25&_fetch_total=1&_sort=file_type:desc,updated_at:desc`;
+      const searchRes = await httpsRequest(searchUrl, {
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://pan.quark.cn',
+          Referer: 'https://pan.quark.cn/',
+        },
+        timeoutMs: 10000,
+      });
+      const searchJson = JSON.parse(searchRes.body) as {
+        status?: number;
+        code?: number;
+        data?: { list?: Array<{ fid: string; file_name: string; dir?: boolean }> };
+      };
+      const list = (searchJson.data?.list || []).filter((f) => !f.dir);
+      const exactHit =
+        list.find((f) => f.file_name === fileName) ||
+        list.find((f) => f.file_name.toLowerCase() === fileName.toLowerCase()) ||
+        list.find((f) => f.file_name.includes(baseName) || baseName.includes(f.file_name.replace(/\.[^.]+$/, '')));
+
+      if (!exactHit) {
+        return {
+          ok: false,
+          variants: [],
+          message: '未在当前绑定的夸克账号中找到同名文件，将继续使用原盘直连',
+        };
+      }
+
+      const playRes = await httpsRequest(
+        'https://drive-pc.quark.cn/1/clouddrive/file/v2/play?pr=ucpro&fr=pc',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: cookie,
+            Origin: 'https://pan.quark.cn',
+            Referer: 'https://pan.quark.cn/',
+          },
+          body: JSON.stringify({
+            fid: exactHit.fid,
+            resolutions: 'normal,low,high,super,2k,4k',
+            supports: 'fmp4,m3u8',
+          }),
+          timeoutMs: 12000,
+        }
+      );
+
+      const playJson = JSON.parse(playRes.body) as {
+        status?: number;
+        code?: number;
+        message?: string;
+        data?: {
+          video_list?: Array<{
+            resolution?: string;
+            video_info?: {
+              url?: string;
+              width?: number;
+              height?: number;
+              bitrate?: number;
+              success?: boolean;
+            };
+          }>;
+        };
+      };
+
+      const labelMap: Record<string, string> = {
+        '4k': '4K 极速',
+        '2k': '2K 臻享',
+        super: '超清 1080P',
+        high: '高清 720P',
+        normal: '标清流畅',
+        low: '极速省流',
+      };
+      const rankOrder = ['4k', '2k', 'super', 'high', 'normal', 'low'];
+
+      const rawList = (playJson.data?.video_list || []).filter(
+        (v) => v.video_info?.url && v.video_info.success !== false
+      );
+      rawList.sort(
+        (a, b) =>
+          rankOrder.indexOf((a.resolution || '').toLowerCase()) -
+          rankOrder.indexOf((b.resolution || '').toLowerCase())
+      );
+
+      const variants: QuarkPlayVariant[] = [];
+      for (const item of rawList) {
+        const resKey = (item.resolution || 'high').toLowerCase();
+        const proxyUrl = await webdavProxyService.createQuarkHlsProxyUrl(
+          item.video_info!.url!,
+          cookie
+        );
+        variants.push({
+          resolution: resKey,
+          label: labelMap[resKey] || resKey.toUpperCase(),
+          proxyUrl,
+          width: item.video_info?.width,
+          height: item.video_info?.height,
+          bitrate: item.video_info?.bitrate,
+        });
+      }
+
+      if (variants.length === 0) {
+        return {
+          ok: false,
+          fid: exactHit.fid,
+          fileName: exactHit.file_name,
+          variants: [],
+          message: playJson.message || '夸克云端暂未生成该视频的流畅转码流，已回退原盘直连',
+        };
+      }
+
+      return {
+        ok: true,
+        fid: exactHit.fid,
+        fileName: exactHit.file_name,
+        variants,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        variants: [],
+        message: err instanceof Error ? err.message : '获取夸克极速流失败',
+      };
+    }
   }
 }
 

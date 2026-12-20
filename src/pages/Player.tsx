@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import Artplayer from 'artplayer';
 import Hls from 'hls.js';
 import {
+  Activity,
   ArrowLeft,
   Camera,
   Cast,
@@ -26,6 +27,7 @@ import {
   MediaPreference,
   ProbedAudioTrack,
   ProbedSubtitleTrack,
+  QuarkPlayVariant,
   RouteSpeedResult,
 } from '@/types/media';
 import { formatDuration } from '@/utils/format';
@@ -43,6 +45,7 @@ import {
 } from '@/components/player/SubtitleVideoMenu';
 import { DlnaModal } from '@/components/DlnaModal';
 import { PlayerControlBar } from '@/components/player/PlayerControlBar';
+import { PlayerStatsOverlay } from '@/components/player/PlayerStatsOverlay';
 import { usePlayerTimers } from '@/hooks/player/usePlayerTimers';
 
 const DEFAULT_PREF: MediaPreference = {
@@ -91,6 +94,12 @@ export const Player: React.FC = () => {
   const [playbackRate, setPlaybackRate] = useState(1);
   const [clockText, setClockText] = useState('');
   const [discoveredWebDavSubs, setDiscoveredWebDavSubs] = useState<ExternalSubtitleTrack[]>([]);
+  const [showStatsOverlay, setShowStatsOverlay] = useState(false);
+  // 方案 A：夸克云端极速播放流 (m3u8) 状态
+  const [quarkFastVariants, setQuarkFastVariants] = useState<QuarkPlayVariant[]>([]);
+  const [activeQuarkVariant, setActiveQuarkVariant] = useState<QuarkPlayVariant | null>(null);
+  const [loadingQuarkFast, setLoadingQuarkFast] = useState(false);
+  const [showQuarkQualityMenu, setShowQuarkQualityMenu] = useState(false);
   const lastNonZeroVolumeRef = useRef(100);
   const clickTimerRef = useRef<number | null>(null);
 
@@ -154,24 +163,26 @@ export const Player: React.FC = () => {
   const [volumePercent, setVolumePercent] = useState(100);
   const [nightVoiceMode, setNightVoiceMode] = useState(false);
 
-  // 窗口级原生全屏状态（彻底解决 DOM 全屏遮挡字幕/进度条与快进退出全屏问题）
+  // 窗口级原生全屏状态（主进程原子切换 + 自动保存/恢复全屏前最大化与窗口尺寸，彻底修复双击缩小错乱）
   const isFullscreen = isFullScreen;
-  const toggleFullscreen = useCallback(
-    async (target?: boolean) => {
-      const next = typeof target === 'boolean' ? target : !isFullscreen;
-      if (window.prismApi) {
-        await window.prismApi.window.setFullScreen(next);
-      } else if (next) {
-        await document.documentElement.requestFullscreen?.().catch(() => {});
-      } else if (document.fullscreenElement) {
-        await document.exitFullscreen?.().catch(() => {});
-      }
-      if (next) {
-        setShowSidePanel(false);
-      }
-    },
-    [isFullscreen]
-  );
+  const toggleFullscreen = useCallback(async (target?: boolean) => {
+    let nextState = false;
+    if (window.prismApi) {
+      nextState =
+        typeof target === 'boolean'
+          ? await window.prismApi.window.setFullScreen(target)
+          : await window.prismApi.window.toggleFullScreen();
+    } else if (typeof target === 'boolean' ? target : !document.fullscreenElement) {
+      await document.documentElement.requestFullscreen?.().catch(() => {});
+      nextState = true;
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen?.().catch(() => {});
+      nextState = false;
+    }
+    if (nextState) {
+      setShowSidePanel(false);
+    }
+  }, []);
 
   // 离开播放页时若仍处于全屏则自动还原窗口
   useEffect(() => {
@@ -724,6 +735,9 @@ export const Player: React.FC = () => {
     setActiveFfmpegAudioIdx(0);
     setActiveFfmpegSubIdx(null);
     setProbedDuration(0);
+    setQuarkFastVariants([]);
+    setActiveQuarkVariant(null);
+    setShowQuarkQualityMenu(false);
 
     let cancelled = false;
 
@@ -809,6 +823,71 @@ export const Player: React.FC = () => {
       cancelled = true;
     };
   }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, sources]);
+
+  // 方案 A：切换夸克官方云端极速流畅流 (m3u8) 或切回原盘直连
+  const isQuarkSource = useMemo(() => {
+    const combined = `${currentRoute?.sourceName || ''} ${currentEpisode?.url || ''}`.toLowerCase();
+    return combined.includes('夸克') || combined.includes('quark');
+  }, [currentRoute?.sourceName, currentEpisode?.url]);
+
+  const switchToQuarkVariant = useCallback(
+    (variant: QuarkPlayVariant) => {
+      const curT = useTranscodeRef.current
+        ? transcodeStartRef.current + (artRef.current?.video?.currentTime || 0)
+        : artRef.current?.video?.currentTime || currentTime || 0;
+      resumeTimeRef.current = curT;
+      setUseTranscode(false);
+      setTranscodeStartSec(0);
+      setActiveQuarkVariant(variant);
+      setShowQuarkQualityMenu(false);
+      setResolvedPlayUrl(variant.proxyUrl);
+      flashHud(`夸克极速流 · ${variant.label}`);
+    },
+    [currentTime, flashHud]
+  );
+
+  const handleToggleQuarkFastStream = useCallback(async () => {
+    if (!window.prismApi || !currentEpisode?.url || loadingQuarkFast) return;
+    if (quarkFastVariants.length > 0) {
+      setShowQuarkQualityMenu((v) => !v);
+      return;
+    }
+
+    setLoadingQuarkFast(true);
+    try {
+      const res = await window.prismApi.cloud.getQuarkFastStream(currentEpisode.url);
+      if (!res.ok || res.variants.length === 0) {
+        showToast(res.message || '未能获取夸克极速流畅流', 'warning');
+        return;
+      }
+      setQuarkFastVariants(res.variants);
+      // 默认优先选「超清 1080P」或最高可用清晰度（1080P 在速度与清晰度之间最均衡，且随时可切 4K）
+      const preferred =
+        res.variants.find((v) => v.resolution === 'super') ||
+        res.variants.find((v) => v.resolution === 'high') ||
+        res.variants[0];
+      if (preferred) {
+        switchToQuarkVariant(preferred);
+        showToast(`已切换夸克极速流（${preferred.label}），可随时切 4K/高清或原盘`, 'success');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '获取夸克极速流失败', 'warning');
+    } finally {
+      setLoadingQuarkFast(false);
+    }
+  }, [currentEpisode?.url, loadingQuarkFast, quarkFastVariants.length, showToast, switchToQuarkVariant]);
+
+  const handleRestoreOriginalStream = useCallback(async () => {
+    if (!window.prismApi || !currentEpisode?.url) return;
+    const curT = artRef.current?.video?.currentTime || currentTime || 0;
+    resumeTimeRef.current = curT;
+    setActiveQuarkVariant(null);
+    setShowQuarkQualityMenu(false);
+    const sourceId = currentEpisode.sourceId || currentRoute?.sourceId || '';
+    const proxyUrl = await window.prismApi.webdav.getPlayUrl(sourceId, currentEpisode.url);
+    setResolvedPlayUrl(proxyUrl);
+    flashHud('已切回 WebDAV 原盘直连');
+  }, [currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId, currentTime, flashHud]);
 
   // 挂载 WebDAV 外挂字幕（自动检测编码并转 UTF-8；若解析出 0 条自动清缓存重下一次并明确报错）
   const handleSelectWebDavSubtitle = useCallback(
@@ -1487,6 +1566,12 @@ export const Player: React.FC = () => {
         return;
       }
 
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        setShowStatsOverlay((v) => !v);
+        return;
+      }
+
       if (e.key === 'f' || e.key === 'F' || (e.key === 'Enter' && !e.altKey && !e.ctrlKey)) {
         e.preventDefault();
         void toggleFullscreen();
@@ -1622,19 +1707,36 @@ export const Player: React.FC = () => {
 
   const handleStageClick = (e: React.MouseEvent) => {
     if (mouseBoostedRef.current) return;
+    if (showQuarkQualityMenu) setShowQuarkQualityMenu(false);
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     if (e.clientY > rect.bottom - 92 || e.clientY < rect.top + 56) return;
 
+    // 双击的第 2 次 click（e.detail >= 2）立刻取消单击暂停，完全交由 onDoubleClick 干净切全屏
+    if (e.detail >= 2) {
+      if (clickTimerRef.current) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      return;
+    }
+
     if (clickTimerRef.current) {
       window.clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = null;
-      void toggleFullscreen();
-      return;
     }
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
       handleTogglePlay();
-    }, 210);
+    }, 220);
+  };
+
+  const handleStageDoubleClick = (e: React.MouseEvent) => {
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    if (e.clientY > rect.bottom - 92 || e.clientY < rect.top + 56) return;
+    if (clickTimerRef.current) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    void toggleFullscreen();
   };
 
   // 支持直接把本地字幕文件拖入播放画面加载（若可取到路径则走主进程 GBK/GB18030→UTF-8 自动转码）
@@ -1696,6 +1798,7 @@ export const Player: React.FC = () => {
         onMouseUp={() => endMouseHoldBoost(true)}
         onMouseLeave={() => endMouseHoldBoost(false)}
         onClick={handleStageClick}
+        onDoubleClick={handleStageDoubleClick}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => void handleSubtitleDrop(e)}
       >
@@ -1783,6 +1886,76 @@ export const Player: React.FC = () => {
                 </span>
               )}
 
+              {/* 方案 A：夸克云端极速流畅流一键切换与清晰度浮层 */}
+              {isQuarkSource && (
+                <div className="relative">
+                  <button
+                    onClick={() => void handleToggleQuarkFastStream()}
+                    disabled={loadingQuarkFast}
+                    title="切换夸克云端极速流畅流 (m3u8)，不走原盘限速、秒开不卡"
+                    className={`h-8 px-2.5 rounded-lg flex items-center gap-1 text-xs font-medium border transition-colors ${
+                      activeQuarkVariant
+                        ? 'bg-violet-500/30 border-violet-400/50 text-violet-100'
+                        : 'bg-violet-500/15 hover:bg-violet-500/25 border-violet-400/35 text-violet-200'
+                    }`}
+                  >
+                    {loadingQuarkFast ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Zap className="w-3.5 h-3.5 text-amber-300" />
+                    )}
+                    <span>
+                      {activeQuarkVariant ? `极速 · ${activeQuarkVariant.label}` : '夸克极速流'}
+                    </span>
+                  </button>
+
+                  {showQuarkQualityMenu && quarkFastVariants.length > 0 && (
+                    <div className="absolute right-0 top-10 z-[90] w-44 p-1.5 rounded-xl bg-[#141720]/95 backdrop-blur-xl border border-white/15 shadow-2xl space-y-0.5">
+                      <div className="px-2 py-1 text-[10px] text-zinc-400">选择夸克极速清晰度</div>
+                      {quarkFastVariants.map((v) => (
+                        <button
+                          key={v.resolution}
+                          onClick={() => switchToQuarkVariant(v)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left flex items-center justify-between ${
+                            activeQuarkVariant?.resolution === v.resolution
+                              ? 'bg-violet-500/25 text-violet-100 font-semibold'
+                              : 'text-zinc-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <span>{v.label}</span>
+                          {v.height ? (
+                            <span className="text-[10px] text-zinc-400">{v.height}p</span>
+                          ) : null}
+                        </button>
+                      ))}
+                      <div className="my-1 border-t border-white/10" />
+                      <button
+                        onClick={() => void handleRestoreOriginalStream()}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-xs text-left ${
+                          !activeQuarkVariant
+                            ? 'bg-sky-500/25 text-sky-200 font-semibold'
+                            : 'text-zinc-300 hover:bg-white/10'
+                        }`}
+                      >
+                        WebDAV 原盘直连
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                onClick={() => setShowStatsOverlay((v) => !v)}
+                title="实时网速与解码诊断面板 (Tab)"
+                className={`h-8 px-2 rounded-lg flex items-center gap-1 text-xs transition-colors ${
+                  showStatsOverlay
+                    ? 'bg-sky-500/30 text-sky-200 border border-sky-400/40'
+                    : 'bg-white/10 hover:bg-white/15 text-zinc-200'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+              </button>
+
               <button
                 onClick={() => void handleLaunchExternalPlayer()}
                 title="用外部播放器打开（PotPlayer / MPV / VLC，支持杜比/DTS 音频与 MKV 内封字幕）"
@@ -1854,6 +2027,20 @@ export const Player: React.FC = () => {
               </button>
             </div>
           </div>
+        )}
+
+        {/* 方案 B：实时网速、预读缓冲与解码诊断浮层 (Tab 键开关) */}
+        {!isMiniMode && (
+          <PlayerStatsOverlay
+            open={showStatsOverlay}
+            onClose={() => setShowStatsOverlay(false)}
+            videoEl={artRef.current?.video || null}
+            currentTime={currentTime}
+            bufferedSec={bufferedSec}
+            useTranscode={useTranscode}
+            quarkFastLabel={activeQuarkVariant?.label || null}
+            playbackRate={playbackRate}
+          />
         )}
 
         {/* 卡顿超过 4 秒主动推线顶部提示条 */}

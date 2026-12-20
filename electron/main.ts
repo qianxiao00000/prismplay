@@ -31,6 +31,8 @@ let isQuitting = false;
 let isMiniMode = false;
 let savedNormalBounds: Rectangle | null = null;
 let wasMaximizedBeforeMini = false;
+let wasMaximizedBeforeFullScreen = false;
+let savedBoundsBeforeFullScreen: Rectangle | null = null;
 let powerBlockerId: number | null = null;
 let currentBossKey = '';
 
@@ -59,6 +61,39 @@ function setPowerSaveBlocker(active: boolean): boolean {
       powerSaveBlocker.stop(powerBlockerId);
     }
     powerBlockerId = null;
+    return false;
+  }
+}
+
+function setWindowFullScreen(flag?: boolean): boolean {
+  if (!mainWindow) return false;
+  const current = mainWindow.isFullScreen();
+  const target = typeof flag === 'boolean' ? flag : !current;
+  if (target === current) return current;
+
+  if (target) {
+    wasMaximizedBeforeFullScreen = mainWindow.isMaximized();
+    if (!wasMaximizedBeforeFullScreen) {
+      savedBoundsBeforeFullScreen = mainWindow.getBounds();
+    } else {
+      // Windows 无边框最大化窗口直接 setFullScreen(true) 再退出时容易错位，先 unmaximize 再全屏最稳妥
+      mainWindow.unmaximize();
+    }
+    mainWindow.setFullScreen(true);
+    return true;
+  } else {
+    mainWindow.setFullScreen(false);
+    // 延迟一帧恢复全屏前窗口状态，防止 Windows 退出全屏瞬间最大化/尺寸错乱
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) return;
+      if (wasMaximizedBeforeFullScreen) {
+        mainWindow.maximize();
+      } else if (savedBoundsBeforeFullScreen) {
+        mainWindow.setBounds(savedBoundsBeforeFullScreen, false);
+      }
+      wasMaximizedBeforeFullScreen = false;
+      savedBoundsBeforeFullScreen = null;
+    }, 60);
     return false;
   }
 }
@@ -298,6 +333,7 @@ if (!gotLock) {
       getWindow: () => mainWindow,
       toggleMiniMode,
       getMiniMode: () => isMiniMode,
+      setFullScreen: setWindowFullScreen,
       setPowerSaveBlocker,
       registerBossKey,
       forceClose: () => {

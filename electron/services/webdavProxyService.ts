@@ -10,10 +10,17 @@ import { storeService, SourceConfig } from './storeService';
 import { decodeSubtitleBuffer } from './mediaService';
 import { ffmpegService } from './ffmpegService';
 import { posterCacheService } from './posterCacheService';
+import { ProxyStreamStats } from '../shared/types';
 
 interface StreamSession {
   sourceId: string;
   rawUrl: string;
+  createdAt: number;
+}
+
+interface QuarkHlsSession {
+  rawUrl: string;
+  cookie: string;
   createdAt: number;
 }
 
@@ -41,12 +48,22 @@ const httpsKeepAliveAgent = new https.Agent({
   maxFreeSockets: 16,
 });
 
-// 多线程分片预读参数：懒启动 3 路并发 × 2MB 分片，避免探针阶段误发大请求触发夸克限流
+// 多线程分片预读参数（仅对外部 302 CDN 启用；本机 Alist 本地代理走 48MB 单连接顺序大缓存）
 const PARALLEL_CONCURRENCY = 3;
 const FIRST_CHUNK_BYTES = 2 * 1024 * 1024;
 const PARALLEL_CHUNK_BYTES = 2 * 1024 * 1024;
 const MIN_PARALLEL_REMAINING = 6 * 1024 * 1024;
 const LAZY_PREFETCH_TRIGGER_BYTES = 512 * 1024;
+const ALIST_RING_MAX_BYTES = 48 * 1024 * 1024;
+
+function isLoopbackHost(urlStr: string): boolean {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+  } catch {
+    return false;
+  }
+}
 
 function makeBasicAuth(source?: SourceConfig): string | undefined {
   if (!source || (!source.username && !source.password)) return undefined;
@@ -167,8 +184,59 @@ class WebDavProxyService {
   private server: http.Server | null = null;
   private port = 0;
   private sessions = new Map<string, StreamSession>();
+  private quarkHlsSessions = new Map<string, QuarkHlsSession>();
   private redirectCache = new Map<string, RedirectCacheEntry>();
   private activeTranscodeProcs = new Map<string, ChildProcess>();
+
+  // 实时网速与预读缓冲诊断统计（3 秒滑动窗口）
+  private speedSamples: Array<{ ts: number; bytes: number }> = [];
+  private totalBytesTransferred = 0;
+  private currentMode: ProxyStreamStats['mode'] = 'idle';
+  private bufferedAheadBytes = 0;
+  private activeConnections = 0;
+
+  private recordBytes(bytes: number, mode?: ProxyStreamStats['mode']) {
+    if (bytes <= 0) return;
+    const now = Date.now();
+    this.totalBytesTransferred += bytes;
+    if (mode) this.currentMode = mode;
+    this.speedSamples.push({ ts: now, bytes });
+    const cutoff = now - 3000;
+    while (this.speedSamples.length > 0 && this.speedSamples[0].ts < cutoff) {
+      this.speedSamples.shift();
+    }
+  }
+
+  getStats(): ProxyStreamStats {
+    const now = Date.now();
+    const cutoff = now - 3000;
+    while (this.speedSamples.length > 0 && this.speedSamples[0].ts < cutoff) {
+      this.speedSamples.shift();
+    }
+    const windowBytes = this.speedSamples.reduce((acc, s) => acc + s.bytes, 0);
+    const spanSec =
+      this.speedSamples.length > 1
+        ? Math.max(0.6, (now - this.speedSamples[0].ts) / 1000)
+        : 1;
+    return {
+      bytesPerSec: this.speedSamples.length > 0 ? Math.round(windowBytes / spanSec) : 0,
+      totalBytesTransferred: this.totalBytesTransferred,
+      mode: this.activeConnections > 0 ? this.currentMode : 'idle',
+      bufferedAheadBytes: Math.max(0, this.bufferedAheadBytes),
+      activeConnections: this.activeConnections,
+      updatedAt: now,
+    };
+  }
+
+  async createQuarkHlsProxyUrl(rawHlsUrl: string, cookie: string): Promise<string> {
+    const port = await this.ensureStarted();
+    const token = crypto.createHash('sha1').update(`qhls::${rawHlsUrl}`).digest('hex');
+    this.quarkHlsSessions.set(token, { rawUrl: rawHlsUrl, cookie, createdAt: Date.now() });
+    const isM3u8 = rawHlsUrl.toLowerCase().includes('.m3u8');
+    return isM3u8
+      ? `http://127.0.0.1:${port}/quark-hls/${token}/index.m3u8`
+      : `http://127.0.0.1:${port}/quark-hls/${token}/video.mp4`;
+  }
 
   async ensureStarted(): Promise<number> {
     if (this.server && this.port > 0) return this.port;
@@ -431,6 +499,7 @@ class WebDavProxyService {
       // 1. 零拷贝透传首片（已打开的连接）
       await new Promise<void>((resolve, reject) => {
         upRes.on('data', (chunk: Buffer) => {
+          this.recordBytes(chunk.length, 'parallel');
           firstBytesSent += chunk.length;
           if (!lazyStarted && firstBytesSent >= LAZY_PREFETCH_TRIGGER_BYTES) {
             lazyStarted = true;
@@ -456,6 +525,7 @@ class WebDavProxyService {
         const buf = await promise;
         inflight.delete(i);
         if (aborted || res.writableEnded) break;
+        this.recordBytes(buf.length, 'parallel');
 
         if (!res.write(buf)) {
           await new Promise<void>((resolve) => res.once('drain', resolve));
@@ -487,6 +557,13 @@ class WebDavProxyService {
     // 0. TMDB 海报与剧照本地磁盘缓存端点
     if (reqUrl.startsWith('/poster?')) {
       await posterCacheService.handleHttpRequest(req, res);
+      return;
+    }
+
+    // 0.5 夸克极速播放流 (m3u8 / ts / fmp4) 本地鉴权代理端点
+    const qhlsMatch = reqUrl.match(/^\/quark-hls\/([a-f0-9]+)\/(.+)$/i);
+    if (qhlsMatch) {
+      await this.handleQuarkHlsRequest(req, res, qhlsMatch[1], qhlsMatch[2]);
       return;
     }
 
@@ -573,9 +650,16 @@ class WebDavProxyService {
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     const parsedRange = method === 'GET' ? parseRangeHeader(rangeHeader) : null;
 
-    // 如果是开放式大范围 Range 请求（如 bytes=0- 或 bytes=xxx-），先向首片请求 2MB 拿 totalSize，再开启 4 路并发预读
+    // 先判断缓存中是否已知最终目标仍是本机 Alist（本地代理模式）；本机 Alist 不做多路拆片，走单连接 48MB 顺序大缓存
+    const cacheKey = `${source?.id || ''}::${session.rawUrl}`;
+    const cachedRedirect = this.redirectCache.get(cacheKey);
+    const knownLoopback = Boolean(
+      cachedRedirect && cachedRedirect.expiresAt > Date.now() && isLoopbackHost(cachedRedirect.finalUrl)
+    );
+
     const tryParallel = Boolean(
-      parsedRange &&
+      !knownLoopback &&
+        parsedRange &&
         (parsedRange.end === null || parsedRange.end - parsedRange.start >= MIN_PARALLEL_REMAINING)
     );
     const firstRangeHeader = tryParallel
@@ -585,6 +669,16 @@ class WebDavProxyService {
             : parsedRange!.start + FIRST_CHUNK_BYTES - 1
         }`
       : rangeHeader;
+
+    this.activeConnections += 1;
+    let connClosed = false;
+    const markClosed = () => {
+      if (connClosed) return;
+      connClosed = true;
+      this.activeConnections = Math.max(0, this.activeConnections - 1);
+    };
+    req.on('close', markClosed);
+    res.on('close', markClosed);
 
     try {
       let opened = await this.openUpstreamStream(
@@ -613,9 +707,10 @@ class WebDavProxyService {
 
       const upRes = opened.res;
       const upStatus = upRes.statusCode || 200;
+      const upstreamIsLoopback = isLoopbackHost(opened.finalUrl);
 
-      // 满足多线程分片预读条件：上游返回 206 且给出精确总大小
-      if (tryParallel && upStatus === 206 && parsedRange) {
+      // 外部 302 CDN 且支持 206：启用懒启动 3 路并发预读
+      if (tryParallel && !upstreamIsLoopback && upStatus === 206 && parsedRange) {
         const totalSize = parseContentRangeTotal(
           typeof upRes.headers['content-range'] === 'string'
             ? upRes.headers['content-range']
@@ -642,12 +737,7 @@ class WebDavProxyService {
         }
       }
 
-      // 普通小 Range / HEAD / 非 206 响应直接零拷贝透传
-      req.on('close', () => {
-        upRes.destroy();
-        opened.req.destroy();
-      });
-
+      // 若是本机 Alist 本地代理流（或普通直连流），启用 48MB 内存顺序缓冲队列持续预读抗抖动
       const responseHeaders: Record<string, string> = {
         'Accept-Ranges': String(upRes.headers['accept-ranges'] || 'bytes'),
         'Content-Type': String(upRes.headers['content-type'] || 'video/mp4'),
@@ -667,10 +757,8 @@ class WebDavProxyService {
         return;
       }
 
-      upRes.on('error', () => {
-        if (!res.writableEnded) res.end();
-      });
-      upRes.pipe(res);
+      const streamMode: ProxyStreamStats['mode'] = upstreamIsLoopback ? 'alist-ring' : 'direct';
+      await this.pipeWithMemoryReadAhead(req, res, opened, streamMode);
     } catch {
       if (!res.headersSent) {
         res.writeHead(502);
@@ -678,6 +766,227 @@ class WebDavProxyService {
       } else if (!res.writableEnded) {
         res.end();
       }
+    } finally {
+      markClosed();
+    }
+  }
+
+  /**
+   * 方案 B：单连接 48MB 顺序内存缓冲队列（专治本机 Alist 代理流抗抖动与 Chromium 预读过小）
+   * 即使浏览器暂时消费变慢，后台依然持续以满速从 Alist 预读最多 48MB 囤在内存里随时喂给播放器
+   */
+  private async pipeWithMemoryReadAhead(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    opened: { req: http.ClientRequest; res: http.IncomingMessage },
+    mode: ProxyStreamStats['mode']
+  ): Promise<void> {
+    const upRes = opened.res;
+    const queue: Buffer[] = [];
+    let queuedBytes = 0;
+    let upstreamEnded = false;
+    let waitingDrain = false;
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      this.bufferedAheadBytes = Math.max(0, this.bufferedAheadBytes - queuedBytes);
+      queue.length = 0;
+      queuedBytes = 0;
+      upRes.destroy();
+      opened.req.destroy();
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+
+    const flush = () => {
+      if (closed || waitingDrain) return;
+      while (queue.length > 0 && !closed) {
+        const chunk = queue.shift()!;
+        queuedBytes -= chunk.length;
+        this.bufferedAheadBytes = Math.max(0, this.bufferedAheadBytes - chunk.length);
+        const ok = res.write(chunk);
+        if (queuedBytes < ALIST_RING_MAX_BYTES * 0.6 && upRes.isPaused()) {
+          upRes.resume();
+        }
+        if (!ok) {
+          waitingDrain = true;
+          res.once('drain', () => {
+            waitingDrain = false;
+            flush();
+          });
+          return;
+        }
+      }
+      if (upstreamEnded && !closed && !res.writableEnded) {
+        res.end();
+      }
+    };
+
+    await new Promise<void>((resolve) => {
+      upRes.on('data', (chunk: Buffer) => {
+        if (closed) return;
+        this.recordBytes(chunk.length, mode);
+        queue.push(chunk);
+        queuedBytes += chunk.length;
+        this.bufferedAheadBytes += chunk.length;
+        if (queuedBytes >= ALIST_RING_MAX_BYTES) {
+          upRes.pause();
+        }
+        flush();
+      });
+
+      upRes.on('end', () => {
+        upstreamEnded = true;
+        flush();
+        resolve();
+      });
+
+      upRes.on('error', () => {
+        cleanup();
+        if (!res.writableEnded) res.end();
+        resolve();
+      });
+
+      req.on('close', () => resolve());
+      res.on('close', () => resolve());
+    });
+  }
+
+  /**
+   * 方案 A：夸克极速播放流 (m3u8 / ts / fmp4) 本地代理处理器
+   * 自动附带夸克 Cookie + Referer，并把 m3u8 内的所有分片地址改写到本地代理
+   */
+  private async handleQuarkHlsRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    token: string,
+    subPath: string
+  ) {
+    const qSession = this.quarkHlsSessions.get(token);
+    if (!qSession) {
+      res.writeHead(404);
+      res.end('Quark HLS session expired');
+      return;
+    }
+
+    const parsedReq = new URL(req.url || '/', `http://127.0.0.1:${this.port}`);
+    const targetUrl = subPath.startsWith('seg')
+      ? parsedReq.searchParams.get('url') || ''
+      : qSession.rawUrl;
+
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      res.writeHead(400);
+      res.end('Invalid target URL');
+      return;
+    }
+
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const headers: Record<string, string> = {
+      Cookie: qSession.cookie,
+      Referer: 'https://pan.quark.cn/',
+      Origin: 'https://pan.quark.cn',
+    };
+    if (rangeHeader) headers.Range = rangeHeader;
+
+    this.activeConnections += 1;
+    try {
+      let currentUrl = targetUrl;
+      let opened = await requestRaw(currentUrl, 'GET', headers, 15000);
+      for (let hop = 0; hop < 4; hop += 1) {
+        const st = opened.res.statusCode || 0;
+        const loc = opened.res.headers.location;
+        if (st >= 300 && st < 400 && loc) {
+          opened.res.destroy();
+          opened.req.destroy();
+          currentUrl = new URL(loc, currentUrl).toString();
+          opened = await requestRaw(currentUrl, 'GET', headers, 15000);
+        } else {
+          break;
+        }
+      }
+
+      const upRes = opened.res;
+      const status = upRes.statusCode || 200;
+      const contentType = String(upRes.headers['content-type'] || '');
+      const isPlaylist =
+        subPath.includes('.m3u8') ||
+        currentUrl.toLowerCase().includes('.m3u8') ||
+        contentType.toLowerCase().includes('mpegurl');
+
+      if (isPlaylist && status >= 200 && status < 300) {
+        const chunks: Buffer[] = [];
+        await new Promise<void>((resolve, reject) => {
+          upRes.on('data', (c: Buffer) => chunks.push(c));
+          upRes.on('end', resolve);
+          upRes.on('error', reject);
+        });
+        const text = Buffer.concat(chunks).toString('utf-8');
+        const rewritten = text
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => {
+                try {
+                  const abs = new URL(uri, currentUrl).toString();
+                  return `URI="http://127.0.0.1:${this.port}/quark-hls/${token}/seg?url=${encodeURIComponent(abs)}"`;
+                } catch {
+                  return _m;
+                }
+              });
+            }
+            try {
+              const abs = new URL(trimmed, currentUrl).toString();
+              return `http://127.0.0.1:${this.port}/quark-hls/${token}/seg?url=${encodeURIComponent(abs)}`;
+            } catch {
+              return line;
+            }
+          })
+          .join('\n');
+
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(rewritten);
+        return;
+      }
+
+      req.on('close', () => {
+        upRes.destroy();
+        opened.req.destroy();
+      });
+
+      const outHeaders: Record<string, string> = {
+        'Content-Type': contentType || 'video/MP2T',
+        'Accept-Ranges': String(upRes.headers['accept-ranges'] || 'bytes'),
+      };
+      if (upRes.headers['content-length']) {
+        outHeaders['Content-Length'] = String(upRes.headers['content-length']);
+      }
+      if (upRes.headers['content-range']) {
+        outHeaders['Content-Range'] = String(upRes.headers['content-range']);
+      }
+
+      res.writeHead(status, outHeaders);
+      upRes.on('data', (c: Buffer) => this.recordBytes(c.length, 'quark-hls'));
+      upRes.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      upRes.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.writeHead(502);
+        res.end('Quark HLS proxy error');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      this.activeConnections = Math.max(0, this.activeConnections - 1);
     }
   }
 

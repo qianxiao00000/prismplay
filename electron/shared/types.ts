@@ -490,3 +490,71 @@ export interface CloudTransferResult {
   message: string;
   needLogin?: boolean;
 }
+
+// ---- 全盘搜索（quanpan.xyz）在线聚合搜索 ----
+
+export type OnlinePanProvider =
+  | 'quark'
+  | 'baidu'
+  | 'aliyun'
+  | '115'
+  | '123'
+  | 'uc'
+  | 'xunlei'
+  | 'tianyi'
+  | 'mobile'
+  | 'magnet'
+  | 'other';
+
+export interface OnlinePanSearchItem {
+  id: string;
+  title: string;
+  rawNote: string;
+  year?: string;
+  tags: string[];
+  provider: OnlinePanProvider;
+  providerLabel: string;
+  shareUrl: string;
+  passcode?: string;
+  updatedAt?: string;
+  canDirectTransfer: boolean;
+  isVideoLikely: boolean;
+}
+
+export interface OnlinePanSearchResult {
+  ok: boolean;
+  keyword: string;
+  total: number;
+  items: OnlinePanSearchItem[];
+  countsByProvider: Record<string, number>;
+  message?: string;
+}
+
+// ---- 夸克极速播放流（m3u8）与实时代理网速诊断 ----
+
+export interface QuarkPlayVariant {
+  resolution: string;
+  label: string;
+  proxyUrl: string;
+  width?: number;
+  height?: number;
+  bitrate?: number;
+}
+
+export interface QuarkFastStreamResult {
+  ok: boolean;
+  fid?: string;
+  fileName?: string;
+  variants: QuarkPlayVariant[];
+  message?: string;
+  needLogin?: boolean;
+}
+
+export interface ProxyStreamStats {
+  bytesPerSec: number;
+  totalBytesTransferred: number;
+  mode: 'alist-ring' | 'parallel' | 'direct' | 'quark-hls' | 'idle';
+  bufferedAheadBytes: number;
+  activeConnections: number;
+  updatedAt: number;
+}

@@ -1,0 +1,360 @@
+import crypto from 'crypto';
+import https from 'https';
+import {
+  OnlinePanProvider,
+  OnlinePanSearchItem,
+  OnlinePanSearchResult,
+} from '../shared/types';
+
+const QUANPAN_ORIGIN = 'https://quanpan.xyz';
+const DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+const PROVIDER_LABELS: Record<OnlinePanProvider, string> = {
+  quark: '夸克网盘',
+  baidu: '百度网盘',
+  aliyun: '阿里云盘',
+  '115': '115网盘',
+  '123': '123云盘',
+  uc: 'UC网盘',
+  xunlei: '迅雷云盘',
+  tianyi: '天翼云盘',
+  mobile: '移动云盘',
+  magnet: '磁力/电驴',
+  other: '其他网盘',
+};
+
+const NON_VIDEO_REGEX =
+  /\.(?:azw3|epub|mobi|pdf|txt|docx?|xlsx?|pptx?|zip|rar|7z|mp3|flac|wav|ape|apk|exe|dmg|iso|psd|ai)\b|(?:电子书|有声书|原著|小说|读物|译文名著|公版书|教材|课件|教程|考研|题库|讲义|pdf版|epub版|合集txt|音乐合集|无损音乐|漫画全集)/i;
+
+const VIDEO_HINT_REGEX =
+  /(?:4k|2160p|1080p|720p|蓝光|原盘|remux|bluray|blu-ray|web-dl|webrip|hdr|杜比|双语|多音轨|国英|国粤|中字|中英|字幕|电影|剧集|全集|美剧|韩剧|日剧|动漫|纪录片|mkv|mp4|hevc|x265|x264|高码|未删减|导演剪辑|imax)/i;
+
+function httpsJson(
+  urlStr: string,
+  options: {
+    method?: 'GET' | 'POST';
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  } = {}
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const bodyBuf = options.body ? Buffer.from(options.body, 'utf-8') : undefined;
+    const headers: Record<string, string> = {
+      'User-Agent': DESKTOP_UA,
+      Accept: 'application/json, text/plain, */*',
+      Referer: `${QUANPAN_ORIGIN}/`,
+      Origin: QUANPAN_ORIGIN,
+      ...(options.headers || {}),
+    };
+    if (bodyBuf) headers['Content-Length'] = String(bodyBuf.length);
+
+    const req = https.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: options.method || 'GET',
+        headers,
+        timeout: options.timeoutMs || 15000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode || 0,
+            body: Buffer.concat(chunks).toString('utf-8'),
+          })
+        );
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('全盘搜索请求超时')));
+    req.on('error', reject);
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+function normalizeProvider(rawType: string, url: string): OnlinePanProvider {
+  const lower = (rawType || '').toLowerCase();
+  const u = (url || '').toLowerCase();
+  if (lower === 'quark' || u.includes('pan.quark.cn')) return 'quark';
+  if (lower === 'baidu' || u.includes('pan.baidu.com')) return 'baidu';
+  if (lower === 'aliyun' || u.includes('alipan.com') || u.includes('aliyundrive.com')) return 'aliyun';
+  if (lower === '115' || u.includes('115.com') || u.includes('115cdn.com')) return '115';
+  if (lower === '123' || u.includes('123pan.com') || u.includes('123684.com')) return '123';
+  if (lower === 'uc' || u.includes('drive.uc.cn')) return 'uc';
+  if (lower === 'xunlei' || u.includes('pan.xunlei.com')) return 'xunlei';
+  if (lower === 'tianyi' || u.includes('cloud.189.cn')) return 'tianyi';
+  if (lower === 'mobile' || u.includes('caiyun.139.com')) return 'mobile';
+  if (lower === 'magnet' || lower === 'ed2k' || u.startsWith('magnet:') || u.startsWith('ed2k:')) {
+    return 'magnet';
+  }
+  return 'other';
+}
+
+function parseMetaFromNote(note: string, fallbackKw: string): {
+  title: string;
+  year?: string;
+  tags: string[];
+  isVideoLikely: boolean;
+  qualityScore: number;
+} {
+  const cleanNote = (note || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const isNonVideo = NON_VIDEO_REGEX.test(cleanNote);
+  const hasVideoHint = VIDEO_HINT_REGEX.test(cleanNote);
+  const isVideoLikely = !isNonVideo || hasVideoHint;
+
+  const tags: string[] = [];
+  let qualityScore = 0;
+  const upper = cleanNote.toUpperCase();
+  if (upper.includes('4K') || upper.includes('2160P')) {
+    tags.push('4K');
+    qualityScore += 35;
+  }
+  if (cleanNote.includes('蓝光') || upper.includes('REMUX') || upper.includes('BLURAY')) {
+    tags.push('蓝光原盘');
+    qualityScore += 32;
+  }
+  if (upper.includes('1080P') || upper.includes('1080I')) {
+    tags.push('1080P');
+    qualityScore += 20;
+  }
+  if (cleanNote.includes('杜比') || upper.includes('HDR') || upper.includes('DOVI')) {
+    tags.push('HDR/杜比');
+    qualityScore += 12;
+  }
+  if (cleanNote.includes('国英') || cleanNote.includes('国粤') || cleanNote.includes('多音轨') || cleanNote.includes('双语')) {
+    tags.push('多音轨');
+    qualityScore += 8;
+  }
+  if (cleanNote.includes('中字') || cleanNote.includes('中英') || cleanNote.includes('字幕')) {
+    tags.push('中字');
+    qualityScore += 6;
+  }
+  const sizeMatch = cleanNote.match(/(\d+(?:\.\d+)?\s*[GT]B)/i);
+  if (sizeMatch) {
+    tags.push(sizeMatch[1].toUpperCase().replace(/\s+/g, ''));
+  }
+
+  const yearMatch = cleanNote.match(/(?:^|[^\d])((?:19|20)\d{2})(?:[^\d]|$)/);
+  const year = yearMatch?.[1];
+
+  const title = cleanNote || fallbackKw;
+  if (hasVideoHint) qualityScore += 18;
+  if (isNonVideo) qualityScore -= 80;
+
+  return {
+    title,
+    year,
+    tags: Array.from(new Set(tags)).slice(0, 5),
+    isVideoLikely,
+    qualityScore,
+  };
+}
+
+class QuanpanSearchService {
+  private token: string | null = null;
+  private tokenExpiresAt = 0;
+
+  private async ensureToken(force = false): Promise<string | null> {
+    if (!force && this.token && Date.now() < this.tokenExpiresAt - 60000) {
+      return this.token;
+    }
+    try {
+      const res = await httpsJson(`${QUANPAN_ORIGIN}/api/auth/token`, {
+        method: 'GET',
+        timeoutMs: 10000,
+      });
+      if (res.status !== 200) return null;
+      const json = JSON.parse(res.body) as { data?: { token?: string; ttl_ms?: number } };
+      if (json.data?.token) {
+        this.token = json.data.token;
+        this.tokenExpiresAt = Date.now() + (json.data.ttl_ms || 900000);
+        return this.token;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async search(
+    keyword: string,
+    options?: { providers?: string[]; videoOnly?: boolean; refresh?: boolean }
+  ): Promise<OnlinePanSearchResult> {
+    const kw = (keyword || '').trim();
+    if (!kw) {
+      return {
+        ok: false,
+        keyword: '',
+        total: 0,
+        items: [],
+        countsByProvider: {},
+        message: '请输入搜索关键词',
+      };
+    }
+
+    const videoOnly = options?.videoOnly !== false;
+    const payload: Record<string, unknown> = {
+      kw,
+      res: 'merge',
+      src: 'all',
+    };
+    if (options?.providers && options.providers.length > 0) {
+      payload.cloud_types = options.providers;
+    }
+    if (options?.refresh) {
+      payload.refresh = true;
+    }
+
+    try {
+      let token = await this.ensureToken(false);
+      let res = await httpsJson(`${QUANPAN_ORIGIN}/api/search`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-QP-K': token } : {}),
+        },
+        body: JSON.stringify(payload),
+        timeoutMs: 18000,
+      });
+
+      if (res.status === 403) {
+        token = await this.ensureToken(true);
+        res = await httpsJson(`${QUANPAN_ORIGIN}/api/search`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { 'X-QP-K': token } : {}),
+          },
+          body: JSON.stringify(payload),
+          timeoutMs: 18000,
+        });
+      }
+
+      if (res.status < 200 || res.status >= 300) {
+        return {
+          ok: false,
+          keyword: kw,
+          total: 0,
+          items: [],
+          countsByProvider: {},
+          message: `全盘搜索接口返回 HTTP ${res.status}`,
+        };
+      }
+
+      const rawJson = JSON.parse(res.body) as {
+        data?: {
+          total?: number;
+          merged_by_type?: Record<
+            string,
+            Array<{ url?: string; password?: string; note?: string; datetime?: string }>
+          >;
+        };
+        total?: number;
+        merged_by_type?: Record<
+          string,
+          Array<{ url?: string; password?: string; note?: string; datetime?: string }>
+        >;
+      };
+
+      const data = rawJson.data || rawJson;
+      const merged = data.merged_by_type || {};
+
+      const seenUrls = new Set<string>();
+      const scoredItems: Array<{ item: OnlinePanSearchItem; score: number }> = [];
+      const countsByProvider: Record<string, number> = {};
+
+      for (const [rawType, list] of Object.entries(merged)) {
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+          const shareUrl = (entry.url || '').trim();
+          if (!shareUrl || seenUrls.has(shareUrl)) continue;
+          seenUrls.add(shareUrl);
+
+          const provider = normalizeProvider(rawType, shareUrl);
+          const meta = parseMetaFromNote(entry.note || '', kw);
+          if (videoOnly && !meta.isVideoLikely) continue;
+
+          countsByProvider[provider] = (countsByProvider[provider] || 0) + 1;
+
+          let passcode = (entry.password || '').trim() || undefined;
+          if (!passcode) {
+            try {
+              const u = new URL(shareUrl);
+              passcode = u.searchParams.get('pwd') || undefined;
+            } catch {
+              // ignore
+            }
+          }
+
+          const canDirectTransfer = provider === 'quark' || provider === 'baidu';
+          const id = crypto
+            .createHash('sha1')
+            .update(`qp::${provider}::${shareUrl}`)
+            .digest('hex')
+            .slice(0, 14);
+
+          // 排序权重：可直存网盘(夸克/百度) + 影视画质分 + 关键词命中
+          let score = meta.qualityScore;
+          if (provider === 'quark') score += 28;
+          else if (provider === 'baidu') score += 22;
+          if (meta.title.toLowerCase().includes(kw.toLowerCase())) score += 20;
+          if (entry.datetime) {
+            const ts = Date.parse(entry.datetime);
+            if (!Number.isNaN(ts)) {
+              const daysOld = Math.max(0, (Date.now() - ts) / (86400 * 1000));
+              if (daysOld < 30) score += 8;
+              else if (daysOld < 180) score += 4;
+            }
+          }
+
+          scoredItems.push({
+            score,
+            item: {
+              id,
+              title: meta.title,
+              rawNote: entry.note || '',
+              year: meta.year,
+              tags: meta.tags,
+              provider,
+              providerLabel: PROVIDER_LABELS[provider],
+              shareUrl,
+              passcode,
+              updatedAt: entry.datetime,
+              canDirectTransfer,
+              isVideoLikely: meta.isVideoLikely,
+            },
+          });
+        }
+      }
+
+      scoredItems.sort((a, b) => b.score - a.score);
+      const items = scoredItems.slice(0, 300).map((s) => s.item);
+
+      return {
+        ok: true,
+        keyword: kw,
+        total: items.length,
+        items,
+        countsByProvider,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        keyword: kw,
+        total: 0,
+        items: [],
+        countsByProvider: {},
+        message: err instanceof Error ? err.message : '全盘搜索请求失败',
+      };
+    }
+  }
+}
+
+export const quanpanSearchService = new QuanpanSearchService();

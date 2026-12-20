@@ -4,8 +4,11 @@ import {
   CheckCircle2,
   Cloud,
   CloudDownload,
+  Copy,
+  ExternalLink,
   Film,
   FolderOpen,
+  Globe,
   LayoutGrid,
   Link2,
   List,
@@ -24,6 +27,8 @@ import {
   CloudAccountStatus,
   CloudProvider,
   LibraryItemWithEpisodes,
+  OnlinePanSearchItem,
+  OnlinePanSearchResult,
   ResourceCatalogData,
   ResourceSyncProgress,
   SheetResourceItem,
@@ -110,6 +115,13 @@ export const ResourceCatalog: React.FC = () => {
   });
   const [loggingProvider, setLoggingProvider] = useState<CloudProvider | null>(null);
   const [showAccountModal, setShowAccountModal] = useState(false);
+
+  // 双模式：本地腾讯文档片单 vs 全盘搜（quanpan.xyz 实时在线）
+  const [catalogMode, setCatalogMode] = useState<'local' | 'online'>('local');
+  const [onlineSearching, setOnlineSearching] = useState(false);
+  const [onlineVideoOnly, setOnlineVideoOnly] = useState(true);
+  const [onlineProviderTab, setOnlineProviderTab] = useState<'all' | 'quark' | 'baidu' | 'others'>('all');
+  const [onlineResult, setOnlineResult] = useState<OnlinePanSearchResult | null>(null);
 
   // 分类、筛选、搜索、排序与视图模式
   const [category, setCategory] = useState<ResourceCategoryKey>('all');
@@ -449,6 +461,58 @@ export const ResourceCatalog: React.FC = () => {
     await handleSyncCatalog(trimmed);
   };
 
+  // 调用全盘搜索（quanpan.xyz）原生在线搜索
+  const handleRunOnlineSearch = useCallback(
+    async (overrideKw?: string, refresh = false) => {
+      const kw = (overrideKw ?? keyword).trim();
+      if (!kw || !window.prismApi) {
+        if (!kw) showToast('请输入片名后按回车搜索全网盘', 'info');
+        return;
+      }
+      setCatalogMode('online');
+      setOnlineSearching(true);
+      try {
+        const res = await window.prismApi.resources.searchOnline(kw, {
+          videoOnly: onlineVideoOnly,
+          refresh,
+        });
+        setOnlineResult(res);
+        if (!res.ok) {
+          showToast(res.message || '全盘搜索失败，请稍后重试', 'warning');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '全盘搜索失败', 'warning');
+      } finally {
+        setOnlineSearching(false);
+      }
+    },
+    [keyword, onlineVideoOnly, showToast]
+  );
+
+  const onlineFilteredItems = useMemo(() => {
+    const list = onlineResult?.items || [];
+    return list.filter((item) => {
+      if (onlineProviderTab === 'quark') return item.provider === 'quark';
+      if (onlineProviderTab === 'baidu') return item.provider === 'baidu';
+      if (onlineProviderTab === 'others') return item.provider !== 'quark' && item.provider !== 'baidu';
+      return true;
+    });
+  }, [onlineResult, onlineProviderTab]);
+
+  const toSheetResourceItem = (o: OnlinePanSearchItem): SheetResourceItem => ({
+    id: o.id,
+    sheetId: 'quanpan_online',
+    sheetName: `全盘搜 · ${o.providerLabel}`,
+    rowIndex: 0,
+    rawTitle: o.rawNote || o.title,
+    title: o.title,
+    year: o.year,
+    tags: o.tags,
+    provider: o.provider === 'baidu' ? 'baidu' : 'quark',
+    shareUrl: o.shareUrl,
+    passcode: o.passcode,
+  });
+
   const isSearching = deferredKeyword.trim().length > 0;
   const boundCount = (accounts.quark.loggedIn ? 1 : 0) + (accounts.baidu.loggedIn ? 1 : 0);
 
@@ -456,31 +520,87 @@ export const ResourceCatalog: React.FC = () => {
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[#0C0D11]">
       {/* 极简单行顶部搜索与工具栏 */}
       <header className="shrink-0 h-14 px-5 border-b border-white/[0.06] bg-[#0F1117]/95 flex items-center gap-3">
+        {/* 模式切换胶囊：本地片单 / 全盘搜（quanpan.xyz） */}
+        <div className="flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/[0.08] shrink-0">
+          <button
+            onClick={() => setCatalogMode('local')}
+            className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors ${
+              catalogMode === 'local'
+                ? 'bg-sky-500 text-white shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            本地片单
+          </button>
+          <button
+            onClick={() => {
+              setCatalogMode('online');
+              if (keyword.trim() && (!onlineResult || onlineResult.keyword !== keyword.trim())) {
+                void handleRunOnlineSearch(keyword);
+              }
+            }}
+            className={`h-8 px-3 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors ${
+              catalogMode === 'online'
+                ? 'bg-sky-500 text-white shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            全盘搜
+          </button>
+        </div>
+
         {/* 搜索核心框 */}
-        <div className="relative flex-1 max-w-xl">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            placeholder="搜索片名、多词组合（如：破地狱 蓝光 / 唐探 4K / 2025 悬疑）…"
-            className="w-full h-9 pl-10 pr-16 rounded-xl bg-white/[0.06] border border-white/[0.09] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400/60 focus:bg-white/[0.08] transition-colors"
-          />
-          {keyword ? (
-            <button
-              onClick={() => {
-                setKeyword('');
-                searchInputRef.current?.focus();
+        <div className="relative flex-1 max-w-xl flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && catalogMode === 'online') {
+                  void handleRunOnlineSearch();
+                }
               }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md hover:bg-white/10 text-zinc-400 hover:text-white"
+              placeholder={
+                catalogMode === 'online'
+                  ? '输入任意影片名按回车，实时聚合搜索全网盘（quanpan.xyz）…'
+                  : '搜索本地片单（支持多词如：破地狱 蓝光 / 唐探 4K）…'
+              }
+              className="w-full h-9 pl-10 pr-12 rounded-xl bg-white/[0.06] border border-white/[0.09] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400/60 focus:bg-white/[0.08] transition-colors"
+            />
+            {keyword ? (
+              <button
+                onClick={() => {
+                  setKeyword('');
+                  searchInputRef.current?.focus();
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md hover:bg-white/10 text-zinc-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[10px] text-zinc-500 font-mono">
+                /
+              </kbd>
+            )}
+          </div>
+
+          {catalogMode === 'online' && (
+            <button
+              onClick={() => void handleRunOnlineSearch()}
+              disabled={onlineSearching || !keyword.trim()}
+              className="h-9 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-xs font-medium text-white flex items-center gap-1.5 shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              {onlineSearching ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Search className="w-3.5 h-3.5" />
+              )}
+              搜全网
             </button>
-          ) : (
-            <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[10px] text-zinc-500 font-mono">
-              /
-            </kbd>
           )}
         </div>
 
@@ -551,7 +671,266 @@ export const ResourceCatalog: React.FC = () => {
         </div>
       )}
 
-      {/* 主双栏主体：左侧清爽分类筛选栏 + 右侧高密度片目列表 */}
+      {/* 主体：全盘搜（在线模式）或 本地片单双栏 */}
+      {catalogMode === 'online' ? (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {/* 在线全盘搜子筛选条 */}
+          <div className="shrink-0 px-5 py-2.5 border-b border-white/[0.06] bg-[#0E1016]/85 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: 'all', label: '全部网盘', count: onlineResult?.items.length || 0 },
+                  {
+                    id: 'quark',
+                    label: '夸克网盘',
+                    count: onlineResult?.countsByProvider?.quark || 0,
+                  },
+                  {
+                    id: 'baidu',
+                    label: '百度网盘',
+                    count: onlineResult?.countsByProvider?.baidu || 0,
+                  },
+                  {
+                    id: 'others',
+                    label: '其他网盘',
+                    count: Object.entries(onlineResult?.countsByProvider || {})
+                      .filter(([k]) => k !== 'quark' && k !== 'baidu')
+                      .reduce((s, [, v]) => s + v, 0),
+                  },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setOnlineProviderTab(t.id)}
+                  className={`h-7 px-3 rounded-lg text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                    onlineProviderTab === t.id
+                      ? t.id === 'quark'
+                        ? 'bg-violet-500 text-white'
+                        : t.id === 'baidu'
+                        ? 'bg-blue-500 text-white'
+                        : 'bg-sky-500 text-white'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  {onlineResult && (
+                    <span className="opacity-75 tabular-nums">{t.count}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={onlineVideoOnly}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setOnlineVideoOnly(next);
+                    if (keyword.trim()) {
+                      void window.prismApi?.resources
+                        .searchOnline(keyword.trim(), { videoOnly: next })
+                        .then((r) => setOnlineResult(r));
+                    }
+                  }}
+                  className="accent-sky-500"
+                />
+                仅看影视（自动过滤电子书/文档）
+              </label>
+
+              {onlineResult && (
+                <button
+                  onClick={() => void handleRunOnlineSearch(onlineResult.keyword, true)}
+                  disabled={onlineSearching}
+                  className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] text-zinc-300 flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${onlineSearching ? 'animate-spin' : ''}`} />
+                  强制刷新
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 全盘搜结果列表 */}
+          <div className="flex-1 overflow-y-auto px-5 py-4">
+            {onlineSearching ? (
+              <div className="h-64 flex flex-col items-center justify-center gap-3 text-xs text-zinc-400">
+                <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+                正在聚合检索全网盘资源（quanpan.xyz）…
+              </div>
+            ) : !onlineResult ? (
+              <div className="h-72 flex flex-col items-center justify-center gap-3 text-center">
+                <div className="w-12 h-12 rounded-2xl bg-sky-500/15 text-sky-400 flex items-center justify-center">
+                  <Globe className="w-6 h-6" />
+                </div>
+                <div className="text-sm font-semibold text-zinc-100">
+                  全盘实时搜片（由 quanpan.xyz 聚合驱动）
+                </div>
+                <p className="text-xs text-zinc-500 max-w-md leading-relaxed">
+                  在上方输入任意电影、剧集或纪录片名称按回车，即可直接搜出夸克、百度等全网盘资源，选中后一键导入你的个人网盘并自动扫描观看。
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                  {['了不起的盖茨比', '星际穿越 4K', '破地狱', '沙丘2', '奥本海默'].map((sample) => (
+                    <button
+                      key={sample}
+                      onClick={() => {
+                        setKeyword(sample);
+                        void handleRunOnlineSearch(sample);
+                      }}
+                      className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-sky-500/20 border border-white/[0.08] text-[11px] text-zinc-300 hover:text-sky-200 transition-colors"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : onlineFilteredItems.length === 0 ? (
+              <div className="h-64 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400">
+                <Search className="w-7 h-7 opacity-35" />
+                <div>当前网盘分类下暂无匹配的影视结果</div>
+                {onlineVideoOnly && (
+                  <button
+                    onClick={() => {
+                      setOnlineVideoOnly(false);
+                      void window.prismApi?.resources
+                        .searchOnline(onlineResult.keyword, { videoOnly: false })
+                        .then((r) => setOnlineResult(r));
+                    }}
+                    className="h-7 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200 mt-1"
+                  >
+                    关闭「仅看影视」查看全部结果
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.05] rounded-2xl border border-white/[0.06] bg-white/[0.015] overflow-hidden mb-8">
+                {onlineFilteredItems.map((item) => {
+                  const isQuark = item.provider === 'quark';
+                  const isBaidu = item.provider === 'baidu';
+                  const sheetProxy = item.canDirectTransfer ? toSheetResourceItem(item) : null;
+                  const busyText = quickBusyMap[item.id];
+                  const justImported = importedIds.has(item.id);
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-4 py-3 hover:bg-white/[0.035] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border shrink-0 ${
+                              isQuark
+                                ? 'bg-violet-500/20 text-violet-200 border-violet-400/35'
+                                : isBaidu
+                                ? 'bg-blue-500/20 text-blue-200 border-blue-400/35'
+                                : 'bg-white/[0.06] text-zinc-300 border-white/10'
+                            }`}
+                          >
+                            {item.providerLabel}
+                          </span>
+                          <span className="text-[13px] font-medium text-zinc-100 leading-snug break-all">
+                            <HighlightText text={item.title} keyword={onlineResult.keyword} />
+                          </span>
+                          {justImported && (
+                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/30 text-[10px] text-sky-300 shrink-0">
+                              已导入网盘
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                          {item.year && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300 tabular-nums">
+                              {item.year}
+                            </span>
+                          )}
+                          {item.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-400/20 text-sky-200"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                          {item.passcode && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-200 font-mono">
+                              提取码: {item.passcode}
+                            </span>
+                          )}
+                          {item.updatedAt && (
+                            <span className="text-zinc-500">
+                              更新: {item.updatedAt.slice(0, 10)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {sheetProxy ? (
+                          <>
+                            <button
+                              onClick={() => void handleQuickImport(sheetProxy)}
+                              disabled={Boolean(busyText)}
+                              className="h-8 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-xs font-medium text-white flex items-center gap-1.5 shadow-sm"
+                            >
+                              {busyText ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  {busyText}
+                                </>
+                              ) : (
+                                <>
+                                  <CloudDownload className="w-3.5 h-3.5" />
+                                  一键导入
+                                </>
+                              )}
+                            </button>
+                            <button
+                              onClick={() => setModalItem(sheetProxy)}
+                              className="h-8 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-[11px] text-zinc-300 flex items-center gap-1"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              选文件
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() => {
+                                const text = item.passcode
+                                  ? `${item.shareUrl} 提取码: ${item.passcode}`
+                                  : item.shareUrl;
+                                void navigator.clipboard.writeText(text);
+                                showToast('已复制分享链接到剪贴板', 'success');
+                              }}
+                              className="h-8 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] text-xs text-zinc-200 flex items-center gap-1"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              复制链接
+                            </button>
+                            <button
+                              onClick={() =>
+                                void window.prismApi?.updater.openReleases(item.shareUrl)
+                              }
+                              className="h-8 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-[11px] text-zinc-300 flex items-center gap-1"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              打开
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+      /* 主双栏主体：左侧清爽分类筛选栏 + 右侧高密度片目列表 */
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* 左侧导航与快速过滤栏 */}
         <aside className="w-44 shrink-0 border-r border-white/[0.06] bg-[#0E1016]/80 flex flex-col justify-between p-3 overflow-y-auto select-none">
@@ -801,12 +1180,21 @@ export const ResourceCatalog: React.FC = () => {
                     </button>
                   )}
                   {keyword && (
-                    <button
-                      onClick={() => setKeyword('')}
-                      className="h-7 px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200"
-                    >
-                      清空搜索词
-                    </button>
+                    <>
+                      <button
+                        onClick={() => void handleRunOnlineSearch(keyword)}
+                        className="h-7 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-white font-medium flex items-center gap-1"
+                      >
+                        <Globe className="w-3 h-3" />
+                        去全盘搜搜索「{keyword.trim()}」
+                      </button>
+                      <button
+                        onClick={() => setKeyword('')}
+                        className="h-7 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200"
+                      >
+                        清空搜索词
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -1069,6 +1457,7 @@ export const ResourceCatalog: React.FC = () => {
           </div>
         </section>
       </div>
+      )}
 
       {/* 网盘账号绑定与默认导入目录管理弹窗 */}
       {showAccountModal && (

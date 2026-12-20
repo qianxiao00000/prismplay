@@ -11,6 +11,7 @@ import { sourceManager } from '../services/sourceManager';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import { tencentSheetService } from '../services/tencentSheetService';
 import { cloudTransferService } from '../services/cloudTransferService';
+import { quanpanSearchService } from '../services/quanpanSearchService';
 import type { CloudProvider, CloudTransferRequest } from '../shared/types';
 import {
   fetchTmdbDetailById,
@@ -51,6 +52,7 @@ export interface MainWindowControls {
   getWindow: () => BrowserWindow | null;
   toggleMiniMode: (enable?: boolean) => boolean;
   getMiniMode: () => boolean;
+  setFullScreen: (flag?: boolean) => boolean;
   setPowerSaveBlocker: (active: boolean) => boolean;
   registerBossKey: (accelerator: string) => boolean;
   forceClose: () => void;
@@ -95,11 +97,12 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     return controls.getMiniMode();
   });
 
-  ipcMain.handle('window:setFullScreen', (_e, flag: boolean) => {
-    const win = controls.getWindow();
-    if (!win) return false;
-    win.setFullScreen(flag);
-    return win.isFullScreen();
+  ipcMain.handle('window:setFullScreen', (_e, flag?: boolean) => {
+    return controls.setFullScreen(flag);
+  });
+
+  ipcMain.handle('window:toggleFullScreen', () => {
+    return controls.setFullScreen();
   });
 
   ipcMain.handle('window:isFullScreen', () => {
@@ -241,14 +244,24 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     return testRoutesSpeed(targets);
   });
 
-  // ---- 本地化腾讯文档资源库同步与查询 ----
+  // ---- 本地化腾讯文档资源库同步与全盘搜索（quanpan.xyz）----
   ipcMain.handle('resources:getCatalog', () => tencentSheetService.getCachedCatalog());
   ipcMain.handle('resources:getSyncProgress', () => tencentSheetService.getProgress());
   ipcMain.handle('resources:sync', async (_e, customUrl?: string) => {
     return tencentSheetService.syncCatalog(controls.getWindow(), customUrl);
   });
+  ipcMain.handle(
+    'resources:searchOnline',
+    async (
+      _e,
+      keyword: string,
+      options?: { providers?: string[]; videoOnly?: boolean; refresh?: boolean }
+    ) => {
+      return quanpanSearchService.search(keyword, options);
+    }
+  );
 
-  // ---- 夸克 / 百度网盘原生账号绑定、分享解析、目录浏览与一键转存 ----
+  // ---- 夸克 / 百度网盘原生账号绑定、分享解析、目录浏览、一键转存与夸克极速流 ----
   ipcMain.handle('cloud:getAccountStatuses', () => cloudTransferService.getAllAccountStatuses());
   ipcMain.handle('cloud:login', (_e, provider: CloudProvider) =>
     cloudTransferService.loginAccount(controls.getWindow(), provider)
@@ -269,6 +282,10 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   ipcMain.handle('cloud:transfer', (_e, req: CloudTransferRequest) =>
     cloudTransferService.transferToMyDrive(req)
   );
+  ipcMain.handle('cloud:getQuarkFastStream', (_e, rawUrlOrFilePath: string) =>
+    cloudTransferService.getQuarkFastPlayStream(rawUrlOrFilePath)
+  );
+  ipcMain.handle('webdav:getProxyStats', () => webdavProxyService.getStats());
 
   // ---- TMDB 元数据刮削与手动重匹配 ----
   ipcMain.handle('tmdb:test', async () => testTmdbConnection());
