@@ -197,7 +197,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
 
   return (
     <div
-      className={`absolute bottom-0 left-0 right-0 z-30 px-4 pt-8 pb-3.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-250 select-none ${
+      className={`absolute bottom-0 left-0 right-0 z-[70] px-4 pt-8 pb-3.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-250 select-none ${
         visible ? 'opacity-100' : 'opacity-0 pointer-events-none'
       }`}
       onMouseDown={(e) => e.stopPropagation()}

@@ -24,7 +24,28 @@ interface RedirectCacheEntry {
 }
 
 const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 PrismPlay/1.2';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+// 全局 HTTP/HTTPS Keep-Alive 长连接池，彻底消除分块拖动反复 TCP/TLS 握手
+const httpKeepAliveAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 32,
+  maxFreeSockets: 16,
+});
+
+const httpsKeepAliveAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 32,
+  maxFreeSockets: 16,
+});
+
+// 多线程分片预读参数：4 路并发 × 4MB 分片，首片 2MB 直通秒出首帧
+const PARALLEL_CONCURRENCY = 4;
+const FIRST_CHUNK_BYTES = 2 * 1024 * 1024;
+const PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024;
+const MIN_PARALLEL_REMAINING = 6 * 1024 * 1024;
 
 function makeBasicAuth(source?: SourceConfig): string | undefined {
   if (!source || (!source.username && !source.password)) return undefined;
@@ -45,13 +66,38 @@ function sameOrigin(urlA: string, urlB: string): boolean {
 }
 
 /**
- * 使用 Node 原生 http/https 发起单跳请求（不自动跟随重定向，天然绕过代理拦截 127.0.0.1）
+ * 针对夸克/百度网盘 CDN 自动附加友好 Referer，避免被 CDN 识别为异常爬虫而限速或 403
+ */
+function buildCdnHeaders(
+  targetUrl: string,
+  baseHeaders: Record<string, string>
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': DEFAULT_UA,
+    Connection: 'keep-alive',
+    ...baseHeaders,
+  };
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (host.includes('quark.cn') || host.includes('uc.cn')) {
+      if (!headers.Referer) headers.Referer = 'https://pan.quark.cn/';
+    } else if (host.includes('baidu.com') || host.includes('baidupcs.com')) {
+      if (!headers.Referer) headers.Referer = 'https://pan.baidu.com/';
+    }
+  } catch {
+    // ignore
+  }
+  return headers;
+}
+
+/**
+ * 使用 Node 原生 http/https + Keep-Alive Agent 发起单跳请求（不自动跟随重定向，天然绕过代理拦截 127.0.0.1）
  */
 function requestRaw(
   targetUrl: string,
   method: string,
   headers: Record<string, string>,
-  timeoutMs = 15000
+  timeoutMs = 20000
 ): Promise<{ req: http.ClientRequest; res: http.IncomingMessage }> {
   return new Promise((resolve, reject) => {
     let parsed: URL;
@@ -64,6 +110,8 @@ function requestRaw(
 
     const isHttps = parsed.protocol === 'https:';
     const lib = isHttps ? https : http;
+    const finalHeaders = buildCdnHeaders(targetUrl, headers);
+
     const req = lib.request(
       {
         protocol: parsed.protocol,
@@ -71,7 +119,8 @@ function requestRaw(
         port: parsed.port || (isHttps ? 443 : 80),
         path: `${parsed.pathname}${parsed.search}`,
         method,
-        headers,
+        headers: finalHeaders,
+        agent: isHttps ? httpsKeepAliveAgent : httpKeepAliveAgent,
         timeout: timeoutMs,
       },
       (res) => resolve({ req, res })
@@ -85,12 +134,33 @@ function requestRaw(
   });
 }
 
+function parseRangeHeader(
+  rangeHeader: string | undefined
+): { start: number; end: number | null } | null {
+  if (!rangeHeader) return null;
+  const m = rangeHeader.match(/^bytes=(\d+)-(\d*)$/i);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : null;
+  if (!Number.isFinite(start) || start < 0) return null;
+  if (end !== null && (!Number.isFinite(end) || end < start)) return null;
+  return { start, end };
+}
+
+function parseContentRangeTotal(contentRange: string | undefined): number | null {
+  if (!contentRange) return null;
+  const m = contentRange.match(/bytes\s+\d+-\d+\/(\d+)/i);
+  if (!m) return null;
+  const total = Number(m[1]);
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
 /**
- * 专门解决 Alist / 个人云盘 WebDAV 302 重定向的鉴权隔离代理服务：
- * - 使用 Node 原生 http/https 直连，绕过系统代理对 127.0.0.1 的干扰
- * - 首次请求携带 WebDAV Basic Auth 向 Alist 换取 302 Location 直链
- * - 重定向到第三方网盘 CDN 域名时严格剥离 Authorization 头，防止网盘 CDN 返回 400/403
- * - 完整透传 Range 请求头，支持 4K 原画满速拖动播放
+ * 专门针对 Alist / 个人云盘 WebDAV 的高性能鉴权隔离 + 多线程预读代理服务：
+ * - 全局 HTTP/HTTPS Keep-Alive 连接池，分块拖动零重复握手
+ * - 合并首次 302 探测与正文流，省掉额外 RTT
+ * - 重定向到第三方网盘 CDN 时自动剥离 Authorization 并补充夸克/百度 Referer
+ * - 大文件连续播放自动启用 4 路并发分片预读，大幅突破单连接限速
  */
 class WebDavProxyService {
   private server: http.Server | null = null;
@@ -162,9 +232,6 @@ class WebDavProxyService {
     return this.createPlayableProxyUrl(sourceId, rawUrl);
   }
 
-  /**
-   * 将远程 TMDB 海报/剧照地址包装为本地磁盘缓存代理地址，断网/关代理也能秒加载
-   */
   toCachedPosterUrl(remoteUrl?: string): string | undefined {
     if (!remoteUrl) return undefined;
     if (!/^https?:\/\//i.test(remoteUrl)) return remoteUrl;
@@ -173,76 +240,27 @@ class WebDavProxyService {
     return `http://127.0.0.1:${this.port}/poster?url=${encodeURIComponent(remoteUrl)}`;
   }
 
-  private async resolveTargetUrl(
-    rawUrl: string,
-    source?: SourceConfig,
-    forceRefresh = false
-  ): Promise<{ targetUrl: string; stripAuth: boolean }> {
-    const cacheKey = `${source?.id || ''}::${rawUrl}`;
-    const cached = this.redirectCache.get(cacheKey);
-    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
-      return { targetUrl: cached.finalUrl, stripAuth: cached.stripAuth };
-    }
-
-    const auth = makeBasicAuth(source);
-    let currentUrl = rawUrl;
-    let stripAuth = false;
-
-    for (let hop = 0; hop < 5; hop += 1) {
-      const headers: Record<string, string> = {
-        'User-Agent': DEFAULT_UA,
-        Range: 'bytes=0-0',
-        ...(source?.headers || {}),
-      };
-      if (!stripAuth && auth) {
-        headers.Authorization = auth;
-      }
-
-      const { req, res } = await requestRaw(currentUrl, 'GET', headers, 12000);
-      const status = res.statusCode || 0;
-      const location = res.headers.location;
-      // 探测请求读完响应头立刻释放连接
-      res.destroy();
-      req.destroy();
-
-      if (status >= 300 && status < 400 && location) {
-        const nextUrl = new URL(location, currentUrl).toString();
-        if (!sameOrigin(rawUrl, nextUrl)) {
-          stripAuth = true;
-        }
-        currentUrl = nextUrl;
-        continue;
-      }
-
-      break;
-    }
-
-    this.redirectCache.set(cacheKey, {
-      finalUrl: currentUrl,
-      stripAuth,
-      expiresAt: Date.now() + 4 * 60 * 1000,
-    });
-
-    return { targetUrl: currentUrl, stripAuth };
-  }
-
+  /**
+   * 合并 302 解析与正文请求：首次请求直接携带真实 Range 访问 Alist，
+   * 跟随 302 后顺手缓存最终 CDN 直链，省掉额外预探测往返
+   */
   private async openUpstreamStream(
     rawUrl: string,
     source: SourceConfig | undefined,
     method: string,
     rangeHeader: string | undefined,
     forceRefresh: boolean
-  ): Promise<{ req: http.ClientRequest; res: http.IncomingMessage }> {
-    const { targetUrl, stripAuth } = await this.resolveTargetUrl(rawUrl, source, forceRefresh);
+  ): Promise<{ req: http.ClientRequest; res: http.IncomingMessage; finalUrl: string }> {
+    const cacheKey = `${source?.id || ''}::${rawUrl}`;
+    const cached = !forceRefresh ? this.redirectCache.get(cacheKey) : undefined;
+    const hasValidCache = Boolean(cached && cached.expiresAt > Date.now());
+
     const auth = makeBasicAuth(source);
+    let currentUrl = hasValidCache ? cached!.finalUrl : rawUrl;
+    let currentStrip = hasValidCache ? cached!.stripAuth : false;
 
-    let currentUrl = targetUrl;
-    let currentStrip = stripAuth;
-
-    for (let hop = 0; hop < 4; hop += 1) {
-      const headers: Record<string, string> = {
-        'User-Agent': DEFAULT_UA,
-      };
+    for (let hop = 0; hop < 6; hop += 1) {
+      const headers: Record<string, string> = {};
       if (!currentStrip && source?.headers) {
         Object.assign(headers, source.headers);
       }
@@ -268,10 +286,175 @@ class WebDavProxyService {
         continue;
       }
 
-      return opened;
+      // 缓存最终 302 目标地址 6 分钟，后续并发分片直接直连 CDN
+      if (status >= 200 && status < 300) {
+        this.redirectCache.set(cacheKey, {
+          finalUrl: currentUrl,
+          stripAuth: currentStrip,
+          expiresAt: Date.now() + 6 * 60 * 1000,
+        });
+      }
+
+      return { ...opened, finalUrl: currentUrl };
     }
 
     throw new Error('重定向次数过多');
+  }
+
+  /**
+   * 拉取单个子 Range 分片到 Buffer（供多线程预读引擎并发调用）
+   */
+  private async fetchRangeChunk(
+    rawUrl: string,
+    source: SourceConfig | undefined,
+    start: number,
+    end: number,
+    registerAbort: (abortFn: () => void) => void
+  ): Promise<Buffer> {
+    const rangeStr = `bytes=${start}-${end}`;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let opened = await this.openUpstreamStream(
+        rawUrl,
+        source,
+        'GET',
+        rangeStr,
+        attempt > 0
+      );
+      const status = opened.res.statusCode || 0;
+      if ((status === 401 || status === 403) && attempt === 0) {
+        opened.res.destroy();
+        opened.req.destroy();
+        continue;
+      }
+      if (status !== 206 && status !== 200) {
+        opened.res.destroy();
+        opened.req.destroy();
+        throw new Error(`分片下载失败 (HTTP ${status})`);
+      }
+
+      return await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        registerAbort(() => {
+          opened.res.destroy();
+          opened.req.destroy();
+        });
+        opened.res.on('data', (c: Buffer) => chunks.push(c));
+        opened.res.on('end', () => resolve(Buffer.concat(chunks)));
+        opened.res.on('error', reject);
+      });
+    }
+    throw new Error('分片下载重试失败');
+  }
+
+  /**
+   * 4 路并发分片预读流式输出：
+   * - 首片（2MB）直接透传已打开的连接，零首帧延迟
+   * - 后续分片按 4MB 并行拉取 3 路（总 4 路滑动窗口），顺序写入客户端响应
+   */
+  private async streamWithParallelPrefetch(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    rawUrl: string,
+    source: SourceConfig | undefined,
+    firstOpened: { req: http.ClientRequest; res: http.IncomingMessage },
+    reqStart: number,
+    reqEnd: number,
+    firstChunkEnd: number,
+    totalSize: number
+  ) {
+    const contentLength = reqEnd - reqStart + 1;
+    const upRes = firstOpened.res;
+
+    res.writeHead(206, {
+      'Accept-Ranges': 'bytes',
+      'Content-Type': String(upRes.headers['content-type'] || 'video/mp4'),
+      'Content-Length': String(contentLength),
+      'Content-Range': `bytes ${reqStart}-${reqEnd}/${totalSize}`,
+    });
+
+    let aborted = false;
+    const abortFns = new Set<() => void>();
+    const abortAll = () => {
+      if (aborted) return;
+      aborted = true;
+      firstOpened.res.destroy();
+      firstOpened.req.destroy();
+      abortFns.forEach((fn) => {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      });
+      abortFns.clear();
+    };
+
+    req.on('close', abortAll);
+    res.on('close', abortAll);
+
+    // 构造后续并发分片任务队列
+    const tasks: Array<{ start: number; end: number }> = [];
+    let cursor = firstChunkEnd + 1;
+    while (cursor <= reqEnd) {
+      const end = Math.min(reqEnd, cursor + PARALLEL_CHUNK_BYTES - 1);
+      tasks.push({ start: cursor, end });
+      cursor = end + 1;
+    }
+
+    const inflight = new Map<number, Promise<Buffer>>();
+    let nextLaunchIdx = 0;
+
+    const launchAhead = (fromIdx: number) => {
+      while (
+        !aborted &&
+        nextLaunchIdx < tasks.length &&
+        nextLaunchIdx - fromIdx < PARALLEL_CONCURRENCY
+      ) {
+        const idx = nextLaunchIdx;
+        nextLaunchIdx += 1;
+        const { start, end } = tasks[idx];
+        const p = this.fetchRangeChunk(rawUrl, source, start, end, (fn) => {
+          abortFns.add(fn);
+        });
+        // 避免提前 reject 触发 unhandledRejection
+        p.catch(() => {});
+        inflight.set(idx, p);
+      }
+    };
+
+    // 在流式输出首片的同时立刻启动后续 3 路并发预读！
+    launchAhead(0);
+
+    try {
+      // 1. 零拷贝透传首片（已打开的连接）
+      await new Promise<void>((resolve, reject) => {
+        upRes.on('error', reject);
+        upRes.on('end', resolve);
+        upRes.pipe(res, { end: false });
+      });
+
+      // 2. 顺序消费预读队列并持续保持 4 路并发窗口
+      for (let i = 0; i < tasks.length; i += 1) {
+        if (aborted || res.writableEnded) break;
+        launchAhead(i);
+        const promise = inflight.get(i);
+        if (!promise) break;
+        const buf = await promise;
+        inflight.delete(i);
+        if (aborted || res.writableEnded) break;
+
+        if (!res.write(buf)) {
+          await new Promise<void>((resolve) => res.once('drain', resolve));
+        }
+      }
+
+      if (!aborted && !res.writableEnded) {
+        res.end();
+      }
+    } catch {
+      abortAll();
+      if (!res.writableEnded) res.end();
+    }
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -293,7 +476,7 @@ class WebDavProxyService {
       return;
     }
 
-    // 1. FFmpeg 无损视频直通 + AAC 实时有声转码路由（支持 start 秒拖动与 audio 音轨切换）
+    // 1. FFmpeg 无损视频直通 + AAC 实时有声转码路由
     const transcodeMatch = reqUrl.match(/^\/transcode\/([a-f0-9]+)/i);
     if (transcodeMatch) {
       const token = transcodeMatch[1];
@@ -308,12 +491,11 @@ class WebDavProxyService {
       const startSec = Number(parsedReq.searchParams.get('start') || 0) || 0;
       const audioIndex = Number(parsedReq.searchParams.get('audio') || 0) || 0;
 
-      // 把本地直通代理地址喂给 ffmpeg，既享 302 剥离 Auth，又不暴露密码
+      // 通过本地多线程代理喂给 FFmpeg，同时享受 4 路并发提速与 302 鉴权剥离
       const localInputUrl = /^https?:\/\//i.test(session.rawUrl)
         ? `http://127.0.0.1:${this.port}/stream/${token}.mkv`
         : session.rawUrl.replace(/^file:\/\/\/?/i, '');
 
-      // 先立刻终止同一影片的旧 FFmpeg 进程，把网盘带宽 100% 让给新的拖动位置，防止并发限速或回弹
       const prevProc = this.activeTranscodeProcs.get(token);
       if (prevProc && !prevProc.killed) {
         try {
@@ -356,7 +538,7 @@ class WebDavProxyService {
       return;
     }
 
-    // 2. 原画 302 鉴权隔离直通流路由
+    // 2. 原画 302 鉴权隔离 + 多线程预读直通流路由
     const match = reqUrl.match(/^\/stream\/([a-f0-9]+)/i);
     if (!match) {
       res.writeHead(404);
@@ -375,22 +557,78 @@ class WebDavProxyService {
     const source = storeService.getSources().find((s) => s.id === session.sourceId);
     const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const parsedRange = method === 'GET' ? parseRangeHeader(rangeHeader) : null;
+
+    // 如果是开放式大范围 Range 请求（如 bytes=0- 或 bytes=xxx-），先向首片请求 2MB 拿 totalSize，再开启 4 路并发预读
+    const tryParallel = Boolean(
+      parsedRange &&
+        (parsedRange.end === null || parsedRange.end - parsedRange.start >= MIN_PARALLEL_REMAINING)
+    );
+    const firstRangeHeader = tryParallel
+      ? `bytes=${parsedRange!.start}-${
+          parsedRange!.end !== null
+            ? Math.min(parsedRange!.end, parsedRange!.start + FIRST_CHUNK_BYTES - 1)
+            : parsedRange!.start + FIRST_CHUNK_BYTES - 1
+        }`
+      : rangeHeader;
 
     try {
-      let opened = await this.openUpstreamStream(session.rawUrl, source, method, rangeHeader, false);
+      let opened = await this.openUpstreamStream(
+        session.rawUrl,
+        source,
+        method,
+        firstRangeHeader,
+        false
+      );
       const firstStatus = opened.res.statusCode || 0;
-      // 若直链过期 (401/403) 或带 Range 拖动时上游意外返回 200（会导致浏览器退回开头），强制刷新 302 重试一次
       if (
         firstStatus === 401 ||
         firstStatus === 403 ||
-        (rangeHeader && rangeHeader !== 'bytes=0-' && firstStatus === 200)
+        (firstRangeHeader && firstRangeHeader !== 'bytes=0-' && firstStatus === 200)
       ) {
         opened.res.destroy();
         opened.req.destroy();
-        opened = await this.openUpstreamStream(session.rawUrl, source, method, rangeHeader, true);
+        opened = await this.openUpstreamStream(
+          session.rawUrl,
+          source,
+          method,
+          firstRangeHeader,
+          true
+        );
       }
 
       const upRes = opened.res;
+      const upStatus = upRes.statusCode || 200;
+
+      // 满足多线程分片预读条件：上游返回 206 且给出精确总大小
+      if (tryParallel && upStatus === 206 && parsedRange) {
+        const totalSize = parseContentRangeTotal(
+          typeof upRes.headers['content-range'] === 'string'
+            ? upRes.headers['content-range']
+            : undefined
+        );
+        if (totalSize && totalSize > parsedRange.start + FIRST_CHUNK_BYTES) {
+          const reqEnd =
+            parsedRange.end !== null ? Math.min(parsedRange.end, totalSize - 1) : totalSize - 1;
+          const firstChunkEnd = Math.min(reqEnd, parsedRange.start + FIRST_CHUNK_BYTES - 1);
+          if (reqEnd - parsedRange.start >= MIN_PARALLEL_REMAINING) {
+            await this.streamWithParallelPrefetch(
+              req,
+              res,
+              session.rawUrl,
+              source,
+              opened,
+              parsedRange.start,
+              reqEnd,
+              firstChunkEnd,
+              totalSize
+            );
+            return;
+          }
+        }
+      }
+
+      // 普通小 Range / HEAD / 非 206 响应直接零拷贝透传
       req.on('close', () => {
         upRes.destroy();
         opened.req.destroy();
@@ -407,7 +645,7 @@ class WebDavProxyService {
         responseHeaders['Content-Range'] = String(upRes.headers['content-range']);
       }
 
-      res.writeHead(upRes.statusCode || 200, responseHeaders);
+      res.writeHead(upStatus, responseHeaders);
 
       if (method === 'HEAD') {
         upRes.destroy();
@@ -431,12 +669,14 @@ class WebDavProxyService {
 
   /**
    * 下载 WebDAV 外挂字幕到本地缓存，自动检测编码并将 GBK/GB18030 转为 UTF-8
+   * 支持 forceRefresh 清除坏缓存重新下载
    */
   async fetchAndCacheSubtitle(
     sourceId: string,
     subtitleUrl: string,
     name: string,
-    ext: string
+    ext: string,
+    forceRefresh = false
   ): Promise<{
     ok: boolean;
     name: string;
@@ -455,7 +695,7 @@ class WebDavProxyService {
         .digest('hex');
       const cachedPath = path.join(cacheDir, `${hash}.utf8.${ext || 'srt'}`);
 
-      if (fs.existsSync(cachedPath)) {
+      if (!forceRefresh && fs.existsSync(cachedPath)) {
         const cachedText = fs.readFileSync(cachedPath, 'utf-8');
         const trimmedCache = cachedText.trim();
         const looksHtml = /^<!doctype html|^<html\b/i.test(trimmedCache);
@@ -474,10 +714,22 @@ class WebDavProxyService {
         } catch {
           // ignore
         }
+      } else if (forceRefresh && fs.existsSync(cachedPath)) {
+        try {
+          fs.unlinkSync(cachedPath);
+        } catch {
+          // ignore
+        }
       }
 
       const source = storeService.getSources().find((s) => s.id === sourceId);
-      let opened = await this.openUpstreamStream(subtitleUrl, source, 'GET', undefined, false);
+      let opened = await this.openUpstreamStream(
+        subtitleUrl,
+        source,
+        'GET',
+        undefined,
+        forceRefresh
+      );
       let status = opened.res.statusCode || 0;
       if (status === 401 || status === 403) {
         opened.res.destroy();
@@ -501,7 +753,10 @@ class WebDavProxyService {
       const enc = String(res.headers['content-encoding'] || '').toLowerCase();
       let buffer = rawBuffer;
       try {
-        if (enc.includes('gzip') || (rawBuffer.length >= 2 && rawBuffer[0] === 0x1f && rawBuffer[1] === 0x8b)) {
+        if (
+          enc.includes('gzip') ||
+          (rawBuffer.length >= 2 && rawBuffer[0] === 0x1f && rawBuffer[1] === 0x8b)
+        ) {
           buffer = zlib.gunzipSync(rawBuffer);
         } else if (enc.includes('deflate')) {
           buffer = zlib.inflateSync(rawBuffer);

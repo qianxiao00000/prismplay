@@ -379,8 +379,21 @@ export function registerIpcHandlers(controls: MainWindowControls) {
 
   ipcMain.handle(
     'webdav:fetchSubtitle',
-    async (_e, sourceId: string, subtitleUrl: string, name: string, ext: string) => {
-      return webdavProxyService.fetchAndCacheSubtitle(sourceId, subtitleUrl, name, ext);
+    async (
+      _e,
+      sourceId: string,
+      subtitleUrl: string,
+      name: string,
+      ext: string,
+      forceRefresh = false
+    ) => {
+      return webdavProxyService.fetchAndCacheSubtitle(
+        sourceId,
+        subtitleUrl,
+        name,
+        ext,
+        forceRefresh
+      );
     }
   );
 

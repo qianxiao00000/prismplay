@@ -330,6 +330,104 @@ export async function listWebDavDirectory(
 
 const SUBTITLE_DIR_PATTERN = /^(subs?|subtitles?|字幕|外挂字幕|chs|cht)$/i;
 
+const alistTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+function postJsonRaw(
+  targetUrl: string,
+  body: Record<string, unknown>,
+  extraHeaders: Record<string, string> = {},
+  timeoutMs = 5000
+): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    try {
+      const parsed = new URL(targetUrl);
+      const isHttps = parsed.protocol === 'https:';
+      const lib = isHttps ? https : http;
+      const payload = Buffer.from(JSON.stringify(body), 'utf-8');
+      const req = lib.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (isHttps ? 443 : 80),
+          path: `${parsed.pathname}${parsed.search}`,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': String(payload.length),
+            ...extraHeaders,
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')) as Record<string, unknown>);
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.on('error', () => resolve(null));
+      req.write(payload);
+      req.end();
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * 若 WebDAV 源来自本机/远端 Alist（路径包含 /dav），调用 Alist /api/fs/list?refresh=true
+ * 强制刷新该目录缓存，解决刚存进网盘的外挂字幕在 30 分钟内列不出来的缓存延迟问题
+ */
+async function tryRefreshAlistDirCache(source: SourceConfig, parentDirUrl: string): Promise<void> {
+  try {
+    const parsed = new URL(parentDirUrl);
+    const decodedPath = decodeURIComponent(parsed.pathname);
+    const davMatch = decodedPath.match(/^\/dav(\/.*)$/i);
+    if (!davMatch) return;
+
+    const alistFsPath = davMatch[1].replace(/\/+$/, '') || '/';
+    const origin = parsed.origin;
+    const cacheKey = `${origin}::${source.username || ''}`;
+    let token = '';
+
+    const cached = alistTokenCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      token = cached.token;
+    } else if (source.username && source.password) {
+      const loginRes = await postJsonRaw(`${origin}/api/auth/login`, {
+        username: source.username,
+        password: source.password,
+      });
+      const data = loginRes?.data as { token?: string } | undefined;
+      if (data?.token) {
+        token = data.token;
+        alistTokenCache.set(cacheKey, {
+          token,
+          expiresAt: Date.now() + 20 * 60 * 1000,
+        });
+      }
+    }
+
+    await postJsonRaw(
+      `${origin}/api/fs/list`,
+      { path: alistFsPath, page: 1, per_page: 0, refresh: true },
+      token ? { Authorization: token } : {},
+      6000
+    );
+  } catch {
+    // 静默容错，非 Alist 或无权刷新时直接走常规 PROPFIND
+  }
+}
+
 /**
  * 播放视频时实时探测该视频所在目录（以及同级 Subs/Subtitles/字幕 子目录）下的全部外挂字幕，
  * 确保后保存进网盘的字幕无需重新全盘扫描也能立即显示与切换
@@ -352,6 +450,9 @@ export async function discoverWebDavSubtitlesForVideo(
   } catch {
     return [];
   }
+
+  // 先尝试强制刷新 Alist 目录缓存，再 PROPFIND 扫描
+  await tryRefreshAlistDirCache(source, parentDirUrl);
 
   try {
     const entries = await listWebDavDirectory(source, parentDirUrl, 10000);

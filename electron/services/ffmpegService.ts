@@ -242,7 +242,8 @@ class FfmpegService {
 
   /**
    * 视频无损直通 (-c:v copy) + 指定音轨实时转码 AAC (-c:a aac)
-   * 输出 fragmented MP4 流，完美解决 Chromium 播 MKV AC3/DTS 没声音问题并支持多音轨切换
+   * - 使用 -noaccurate_seek 确保视频拷贝与音频重编码严格从同一关键帧起点开始，彻底杜绝 seek 后音画差几秒
+   * - 启用 -flush_packets 1 + -frag_duration 1000000，每 1 秒即刻吐出分片，无需等满整个大 GOP 才出首帧
    */
   spawnRemuxAacStream(
     inputUrl: string,
@@ -257,15 +258,16 @@ class FfmpegService {
       '-loglevel',
       'error',
       '-probesize',
-      '1500000',
+      '500000',
       '-analyzeduration',
-      '1500000',
+      '500000',
       '-fflags',
       '+genpts+discardcorrupt',
     ];
 
     if (startSec > 0.5) {
-      args.push('-ss', startSec.toFixed(2));
+      // 关键：在 -i 之前同时指定 -noaccurate_seek，使音频与 -c:v copy 的视频严格对齐在同一关键帧，防止音画偏移
+      args.push('-noaccurate_seek', '-ss', startSec.toFixed(2));
     }
 
     if (/^https?:\/\//i.test(inputUrl)) {
@@ -287,12 +289,18 @@ class FfmpegService {
       '192k',
       '-ac',
       '2',
+      '-af',
+      'aresample=async=1:min_hard_comp=0.100000:first_pts=0',
       '-avoid_negative_ts',
       'make_zero',
       '-muxdelay',
       '0',
       '-muxpreload',
       '0',
+      '-flush_packets',
+      '1',
+      '-frag_duration',
+      '1000000',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
       '-f',

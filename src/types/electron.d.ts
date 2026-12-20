@@ -144,7 +144,8 @@ export interface PrismApi {
       sourceId: string,
       subtitleUrl: string,
       name: string,
-      ext: string
+      ext: string,
+      forceRefresh?: boolean
     ) => Promise<{
       ok: boolean;
       name: string;

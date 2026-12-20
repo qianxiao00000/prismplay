@@ -426,7 +426,8 @@ export const Player: React.FC = () => {
   );
 
   useEffect(() => {
-    if (routes.length > 0 && !activePlayback?.isLocal) {
+    // 仅在多线路时才测速优选，单线路（如个人云盘 WebDAV）直接跳过，绝不在起播时抢带宽
+    if (routes.length > 1 && !activePlayback?.isLocal) {
       void runSpeedTests(true);
     }
   }, [activePlayback?.mediaKey]);
@@ -715,7 +716,8 @@ export const Player: React.FC = () => {
     const matchedSource = sources.find((s) => s.id === sourceId);
     const isWebDav = Boolean(currentEpisode?.isWebDav || matchedSource?.type === 'webdav');
     const isM3u8 = /\.m3u8(\?|$)/i.test(rawUrl) || rawUrl.includes('m3u8');
-    const isMkvOrLegacy = /\.(mkv|avi|ts|flv|mov)(\?|$)/i.test(rawUrl);
+    // 仅对浏览器原生不支持的旧封装（avi/flv/ts）默认走转码；MKV/MP4/MOV 全部优先原画直通秒开，仅检测到 AC3/DTS/TrueHD 再自动切转码
+    const isLegacyContainer = /\.(avi|flv|ts)(\?|$)/i.test(rawUrl);
 
     setFfmpegAudioTracks([]);
     setFfmpegSubtitles([]);
@@ -735,7 +737,7 @@ export const Player: React.FC = () => {
 
       const startAt = resumeTimeRef.current > 2 ? resumeTimeRef.current : 0;
 
-      if (isMkvOrLegacy) {
+      if (isLegacyContainer) {
         setUseTranscode(true);
         setTranscodeStartSec(startAt);
         const transcodeUrl = await window.prismApi.ffmpeg.getTranscodeUrl(
@@ -757,8 +759,8 @@ export const Player: React.FC = () => {
       }
 
       try {
-        // 先让主视频流抢占全部带宽完成首帧出画，1.2 秒后再轻量探测音轨/时长
-        await new Promise((r) => setTimeout(r, 1200));
+        // 先让主视频流独占 100% 带宽完成首帧出画，2.2 秒后再轻量探测音轨/时长
+        await new Promise((r) => setTimeout(r, 2200));
         if (cancelled) return;
         const probe = await window.prismApi.ffmpeg.probe(sourceId, rawUrl);
         if (cancelled || !probe.available) return;
@@ -767,7 +769,7 @@ export const Player: React.FC = () => {
         setFfmpegAudioTracks(probe.audioTracks || []);
         setFfmpegSubtitles(probe.subtitleTracks || []);
 
-        if (!isMkvOrLegacy && probe.needsAudioTranscode) {
+        if (!isLegacyContainer && probe.needsAudioTranscode) {
           const curT = artRef.current?.video?.currentTime || startAt;
           setUseTranscode(true);
           setTranscodeStartSec(curT);
@@ -806,18 +808,32 @@ export const Player: React.FC = () => {
     };
   }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, sources]);
 
-  // 挂载 WebDAV 外挂字幕（先缓存到本地并自动检测编码，GBK/GB18030 自动转 UTF-8）
+  // 挂载 WebDAV 外挂字幕（自动检测编码并转 UTF-8；若解析出 0 条自动清缓存重下一次并明确报错）
   const handleSelectWebDavSubtitle = useCallback(
     async (track: ExternalSubtitleTrack, silent = false) => {
       if (!window.prismApi) return;
-      const res = await window.prismApi.webdav.fetchSubtitle(
+      let res = await window.prismApi.webdav.fetchSubtitle(
         track.sourceId,
         track.url,
         track.name,
-        track.ext
+        track.ext,
+        false
       );
-      if (res.ok && res.content) {
-        const cues = parseSubtitleText(res.content, res.ext);
+      let cues = res.ok && res.content ? parseSubtitleText(res.content, res.ext) : [];
+
+      // 若命中旧坏缓存导致解析出 0 条字幕，自动清缓存强制重新拉取一次
+      if (res.ok && cues.length === 0) {
+        res = await window.prismApi.webdav.fetchSubtitle(
+          track.sourceId,
+          track.url,
+          track.name,
+          track.ext,
+          true
+        );
+        cues = res.ok && res.content ? parseSubtitleText(res.content, res.ext) : [];
+      }
+
+      if (res.ok && cues.length > 0) {
         setSubtitleName(res.name);
         setSubtitleEncoding(res.encoding || 'utf-8');
         setActiveWebDavSubUrl(track.url);
@@ -837,8 +853,11 @@ export const Player: React.FC = () => {
             'success'
           );
         }
-      } else if (!silent) {
-        showToast(res.message || '加载云盘字幕失败', 'warning');
+      } else {
+        const reason = !res.ok
+          ? res.message || '加载云盘字幕失败'
+          : `字幕「${track.name}」解析出 0 条对白（文件为空或格式异常）`;
+        showToast(reason, 'warning');
       }
     },
     [updatePref, showToast]
@@ -1681,7 +1700,7 @@ export const Player: React.FC = () => {
         {/* 顶部悬浮信息栏（非迷你窗模式下显示，全屏静止 2.5s 自动淡出） */}
         {!isMiniMode && (
           <div
-            className={`absolute top-0 left-0 right-0 z-30 px-4 py-3 bg-gradient-to-b from-black/90 via-black/45 to-transparent flex items-center justify-between gap-3 transition-opacity duration-300 ${
+            className={`absolute top-0 left-0 right-0 z-[70] px-4 py-3 bg-gradient-to-b from-black/90 via-black/45 to-transparent flex items-center justify-between gap-3 transition-opacity duration-300 ${
               controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
             onMouseDown={(e) => e.stopPropagation()}
@@ -1861,7 +1880,7 @@ export const Player: React.FC = () => {
 
         {/* 居中毛玻璃缓冲 / 拖动续流加载指示器 */}
         {isBuffering && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+          <div className="pointer-events-none absolute inset-0 z-[55] flex items-center justify-center">
             <div className="px-5 py-3 rounded-2xl bg-black/70 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-3">
               <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
               <span className="text-xs font-medium text-zinc-100">{bufferingText}</span>
@@ -1871,17 +1890,17 @@ export const Player: React.FC = () => {
 
         {/* 暂停时居中半透明大播放图标（仿 Bilibili / Infuse 视觉反馈） */}
         {!isPlaying && !isBuffering && !isMiniMode && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <div className="pointer-events-none absolute inset-0 z-[50] flex items-center justify-center">
             <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-2xl">
               <Play className="w-7 h-7 text-white fill-current ml-1" />
             </div>
           </div>
         )}
 
-        {/* 外挂字幕渲染层（全屏下始终可见，并自动避让底部控制栏） */}
+        {/* 外挂字幕渲染层（z-[60] 始终位于 Artplayer 全部内置层之上，全屏下始终可见并自动避让底部控制栏） */}
         {currentSubtitle && (
           <div
-            className="pointer-events-none absolute left-6 right-6 z-25 flex justify-center text-center transition-[bottom] duration-200"
+            className="pointer-events-none absolute left-6 right-6 z-[60] flex justify-center text-center transition-[bottom] duration-200"
             style={{ bottom: `${subtitleBottomOffset}px` }}
           >
             <div
@@ -1967,7 +1986,7 @@ export const Player: React.FC = () => {
 
         {/* 长按倍速顶部胶囊提示 */}
         {isHoldBoosting && (
-          <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-black/75 border border-sky-400/40 text-sky-300 text-xs font-semibold flex items-center gap-1.5">
+          <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-[80] px-4 py-1.5 rounded-full bg-black/75 border border-sky-400/40 text-sky-300 text-xs font-semibold flex items-center gap-1.5">
             <FastForward className="w-3.5 h-3.5 animate-pulse" />
             正在 {holdSpeed}.0x 临时倍速播放 · 松手恢复
           </div>
@@ -1975,7 +1994,7 @@ export const Player: React.FC = () => {
 
         {/* 中上方影院毛玻璃 OSD 轻提示（音量/快进/截图/字幕偏移） */}
         {hudText && (
-          <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/75 backdrop-blur-xl border border-white/15 shadow-2xl text-xs font-medium text-white flex items-center gap-2">
+          <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-black/75 backdrop-blur-xl border border-white/15 shadow-2xl text-xs font-medium text-white flex items-center gap-2">
             {hudText.includes('音量') && <Volume2 className="w-3.5 h-3.5 text-sky-400" />}
             {hudText}
           </div>

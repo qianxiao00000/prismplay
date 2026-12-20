@@ -147,8 +147,13 @@ const prismApi = {
       ipcRenderer.invoke('webdav:listDir', sourceId, dirPathOrUrl),
     getPlayUrl: (sourceId: string, rawUrl: string) =>
       ipcRenderer.invoke('webdav:getPlayUrl', sourceId, rawUrl),
-    fetchSubtitle: (sourceId: string, subtitleUrl: string, name: string, ext: string) =>
-      ipcRenderer.invoke('webdav:fetchSubtitle', sourceId, subtitleUrl, name, ext),
+    fetchSubtitle: (
+      sourceId: string,
+      subtitleUrl: string,
+      name: string,
+      ext: string,
+      forceRefresh?: boolean
+    ) => ipcRenderer.invoke('webdav:fetchSubtitle', sourceId, subtitleUrl, name, ext, forceRefresh),
     discoverSubtitles: (sourceId: string, videoRawUrl: string) =>
       ipcRenderer.invoke('webdav:discoverSubtitles', sourceId, videoRawUrl),
   },
