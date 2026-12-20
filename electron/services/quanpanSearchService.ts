@@ -42,11 +42,13 @@ function httpsJson(
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const bodyBuf = options.body ? Buffer.from(options.body, 'utf-8') : undefined;
+    const method = options.method || 'GET';
     const headers: Record<string, string> = {
       'User-Agent': DESKTOP_UA,
       Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       Referer: `${QUANPAN_ORIGIN}/`,
-      Origin: QUANPAN_ORIGIN,
+      ...(method !== 'GET' ? { Origin: QUANPAN_ORIGIN } : {}),
       ...(options.headers || {}),
     };
     if (bodyBuf) headers['Content-Length'] = String(bodyBuf.length);
@@ -57,7 +59,7 @@ function httpsJson(
         hostname: parsed.hostname,
         port: parsed.port || 443,
         path: `${parsed.pathname}${parsed.search}`,
-        method: options.method || 'GET',
+        method,
         headers,
         timeout: options.timeoutMs || 15000,
       },
@@ -238,13 +240,24 @@ class QuanpanSearchService {
       }
 
       if (res.status < 200 || res.status >= 300) {
+        let detail = '';
+        try {
+          const errJson = JSON.parse(res.body) as { message?: string; error?: string };
+          detail = errJson.message || errJson.error || '';
+        } catch {
+          // ignore
+        }
+        const hint =
+          res.status === 403
+            ? '（站点当前拒绝访问或触发了频率限制，请稍后重试，或点击「打开 quanpan.xyz」在浏览器中使用）'
+            : '';
         return {
           ok: false,
           keyword: kw,
           total: 0,
           items: [],
           countsByProvider: {},
-          message: `全盘搜索接口返回 HTTP ${res.status}`,
+          message: `全盘搜索接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}${hint}`,
         };
       }
 

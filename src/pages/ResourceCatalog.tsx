@@ -785,6 +785,34 @@ export const ResourceCatalog: React.FC = () => {
                   ))}
                 </div>
               </div>
+            ) : !onlineResult.ok ? (
+              <div className="h-64 flex flex-col items-center justify-center gap-3 text-center px-6">
+                <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-400 flex items-center justify-center">
+                  <Globe className="w-5 h-5" />
+                </div>
+                <div className="text-sm font-medium text-zinc-200">全盘搜索暂时不可用</div>
+                <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
+                  {onlineResult.message || '请求失败，请检查网络连接后重试'}
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    onClick={() => void handleRunOnlineSearch(onlineResult.keyword || keyword, true)}
+                    className="h-8 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-xs font-medium text-white flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    重试搜索
+                  </button>
+                  <button
+                    onClick={() =>
+                      void window.prismApi?.updater.openReleases('https://quanpan.xyz/')
+                    }
+                    className="h-8 px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200 flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    打开 quanpan.xyz
+                  </button>
+                </div>
+              </div>
             ) : onlineFilteredItems.length === 0 ? (
               <div className="h-64 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400">
                 <Search className="w-7 h-7 opacity-35" />
