@@ -132,19 +132,31 @@ const prismApi = {
     getItem: (itemId: string) => ipcRenderer.invoke('library:getItem', itemId),
     scan: (options?: { sourceId?: string; forceFull?: boolean }) =>
       ipcRenderer.invoke('library:scan', options),
+    scanTargeted: (options: {
+      provider?: 'quark' | 'baidu';
+      targetDirPath?: string;
+      expectedTitle?: string;
+    }) => ipcRenderer.invoke('library:scanTargeted', options),
     getScanProgress: () => ipcRenderer.invoke('library:getScanProgress'),
     rematchTmdb: (itemId: string, mediaType: 'movie' | 'tv', tmdbId: number) =>
       ipcRenderer.invoke('library:rematchTmdb', itemId, mediaType, tmdbId),
     rescrapeUnmatched: () => ipcRenderer.invoke('library:rescrapeUnmatched'),
+    rescrapeItems: (itemIds: string[]) => ipcRenderer.invoke('library:rescrapeItems', itemIds),
     renameItem: (itemId: string, newTitle: string) =>
       ipcRenderer.invoke('library:renameItem', itemId, newTitle),
     removeItem: (itemId: string) => ipcRenderer.invoke('library:removeItem', itemId),
+    removeItems: (itemIds: string[]) => ipcRenderer.invoke('library:removeItems', itemIds),
     removeSource: (sourceId: string) => ipcRenderer.invoke('library:removeSource', sourceId),
     clear: () => ipcRenderer.invoke('library:clear'),
     onScanProgress: (cb: (progress: unknown) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, progress: unknown) => cb(progress);
       ipcRenderer.on('library:scanProgress', listener);
       return () => ipcRenderer.removeListener('library:scanProgress', listener);
+    },
+    onLibraryUpdated: (cb: () => void) => {
+      const listener = () => cb();
+      ipcRenderer.on('library:updated', listener);
+      return () => ipcRenderer.removeListener('library:updated', listener);
     },
   },
 

@@ -532,6 +532,12 @@ class WebDavScannerService {
     }
   }
 
+  private notifyLibraryUpdated(win: BrowserWindow | null) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('library:updated', { updatedAt: Date.now() });
+    }
+  }
+
   async scanWebDavSources(
     win: BrowserWindow | null,
     options?: { sourceId?: string; forceFull?: boolean }
@@ -789,6 +795,7 @@ class WebDavScannerService {
         message: `扫描完成：共发现 ${discoveredVideos} 个视频（新增 ${newVideos}），TMDB 刮削 ${scrapedCount} 部`,
       };
       this.emit(win, done);
+      this.notifyLibraryUpdated(win);
       return done;
     } catch (err) {
       const errState: LibraryScanProgress = {
@@ -908,6 +915,408 @@ class WebDavScannerService {
             : `补刮完成，但 ${unmatched.length} 部均未获取到 TMDB 结果，请检查代理与 TMDB 连通性`,
       };
       this.emit(win, done);
+      this.notifyLibraryUpdated(win);
+      return done;
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  /**
+   * 精准定向增量扫描（专用于一键导入网盘后秒级自动更新首页海报墙，无需扫描全盘）：
+   * 1. 自动匹配对应网盘的 Alist/WebDAV 源并强制刷新目标目录缓存 (refresh: true)
+   * 2. 仅扫描导入保存目录及其子目录（最大 3 层），新发现视频立即入库并刮削 TMDB 海报
+   * 3. 完成后主动广播 library:updated，首页海报墙自动刷新出现新片
+   */
+  async scanTargetedImport(
+    win: BrowserWindow | null,
+    options: {
+      provider?: 'quark' | 'baidu';
+      targetDirPath?: string;
+      expectedTitle?: string;
+    }
+  ): Promise<LibraryScanProgress> {
+    if (this.scanning) return this.lastProgress;
+    this.scanning = true;
+
+    const cleanTargetDir = (options.targetDirPath || '/PrismPlay').trim() || '/';
+    const allWebdav = storeService
+      .getSources()
+      .filter((s) => s.type === 'webdav' && s.enabled);
+
+    if (allWebdav.length === 0) {
+      this.scanning = false;
+      return {
+        running: false,
+        phase: 'done',
+        scannedDirs: 0,
+        discoveredVideos: 0,
+        newVideos: 0,
+        scrapedCount: 0,
+        scrapeTotal: 0,
+        message: '未配置 WebDAV 云盘源',
+      };
+    }
+
+    const providerRegex =
+      options.provider === 'quark'
+        ? /(quark|夸克)/i
+        : options.provider === 'baidu'
+        ? /(baidu|百度)/i
+        : null;
+
+    const matchedSources = providerRegex
+      ? allWebdav.filter(
+          (s) =>
+            providerRegex.test(s.name) ||
+            providerRegex.test(decodeURIComponent(s.url)) ||
+            (s.scanRoots || []).some((r) => providerRegex.test(r))
+        )
+      : [];
+    const targetSources = matchedSources.length > 0 ? matchedSources : allWebdav;
+
+    let scannedDirs = 0;
+    let discoveredVideos = 0;
+    let newVideos = 0;
+    const itemIdsToScrape = new Map<
+      string,
+      { title: string; year?: string; mediaType: 'movie' | 'tv'; seasons: Set<number> }
+    >();
+
+    try {
+      for (const source of targetSources) {
+        const candidateDirUrls = new Set<string>();
+        const decodedSourceUrl = decodeURIComponent(source.url);
+        const directTargetUrl = joinWebDavUrl(source.url, cleanTargetDir);
+        candidateDirUrls.add(directTargetUrl);
+
+        if (source.scanRoots && source.scanRoots.length > 0) {
+          for (const root of source.scanRoots) {
+            const normRoot = root.replace(/\/+$/, '');
+            if (!providerRegex || providerRegex.test(normRoot)) {
+              const combined = `${normRoot}/${cleanTargetDir.replace(/^\/+/, '')}`;
+              candidateDirUrls.add(joinWebDavUrl(source.url, combined));
+            }
+          }
+        }
+
+        if (providerRegex && !providerRegex.test(decodedSourceUrl)) {
+          try {
+            const topEntries = await listWebDavDirectory(source, source.url, 8000);
+            for (const top of topEntries) {
+              if (top.isDir && providerRegex.test(top.name)) {
+                candidateDirUrls.add(joinWebDavUrl(top.rawUrl, cleanTargetDir));
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        const queue: Array<{ url: string; depth: number }> = [];
+        for (const u of candidateDirUrls) {
+          await tryRefreshAlistDirCache(source, u);
+          queue.push({ url: u, depth: 0 });
+        }
+
+        const visited = new Set<string>();
+        let hitAnyValidDir = false;
+
+        while (queue.length > 0) {
+          const current = queue.shift()!;
+          if (visited.has(current.url) || current.depth > 3) continue;
+          visited.add(current.url);
+
+          let displayDir = current.url;
+          try {
+            displayDir = decodeURIComponent(new URL(current.url).pathname);
+          } catch {
+            // ignore
+          }
+
+          this.emit(win, {
+            running: true,
+            phase: 'scanning',
+            currentSource: source.name,
+            currentDir: displayDir,
+            scannedDirs,
+            discoveredVideos,
+            newVideos,
+            scrapedCount: 0,
+            scrapeTotal: 0,
+            message: `正在增量刷新新导入目录：${displayDir}`,
+          });
+
+          let entries: WebDavEntry[] = [];
+          try {
+            if (current.depth > 0) {
+              await tryRefreshAlistDirCache(source, current.url);
+            }
+            entries = await listWebDavDirectory(source, current.url, 10000);
+          } catch {
+            continue;
+          }
+
+          hitAnyValidDir = true;
+          scannedDirs += 1;
+
+          for (const entry of entries) {
+            if (entry.isDir) {
+              if (!visited.has(entry.rawUrl) && current.depth < 3) {
+                queue.push({ url: entry.rawUrl, depth: current.depth + 1 });
+              }
+              continue;
+            }
+            if (!entry.isVideo) continue;
+            discoveredVideos += 1;
+
+            const fileKey = `${source.id}::${entry.filePath}`;
+            const prevIndex = libraryStoreService.getScannedFile(fileKey);
+            const unchanged =
+              prevIndex &&
+              prevIndex.size === entry.size &&
+              prevIndex.lastModified === entry.lastModified;
+
+            if (unchanged) {
+              const existingItem = libraryStoreService.getItemById(prevIndex.itemId);
+              if (existingItem && !existingItem.matched) {
+                const sSet =
+                  itemIdsToScrape.get(existingItem.id)?.seasons || new Set<number>([1]);
+                itemIdsToScrape.set(existingItem.id, {
+                  title: existingItem.title,
+                  year: existingItem.year,
+                  mediaType: existingItem.mediaType,
+                  seasons: sSet,
+                });
+              }
+              continue;
+            }
+
+            newVideos += 1;
+            const parsed = parseMediaFilename(entry.filePath);
+            const itemId = parsed.groupKey;
+            const episodeId = fileKey;
+
+            const existingItem = libraryStoreService.getItemById(itemId);
+            const now = Date.now();
+            const itemRecord: LibraryItemRecord = {
+              id: itemId,
+              mediaType: parsed.mediaType,
+              title: existingItem?.matched ? existingItem.title : parsed.cleanTitle,
+              originalTitle: existingItem?.originalTitle,
+              year: existingItem?.year || parsed.year,
+              tmdbId: existingItem?.tmdbId,
+              posterUrl: existingItem?.posterUrl,
+              backdropUrl: existingItem?.backdropUrl,
+              overview: existingItem?.overview,
+              rating: existingItem?.rating,
+              genres: existingItem?.genres || [],
+              cast: existingItem?.cast || [],
+              specs: parsed.specs,
+              sourceId: source.id,
+              sourceName: source.name,
+              addedAt: now,
+              updatedAt: now,
+              matched: Boolean(existingItem?.matched),
+            };
+
+            const epRecord: LibraryEpisodeRecord = {
+              id: episodeId,
+              itemId,
+              sourceId: source.id,
+              sourceName: source.name,
+              seasonNumber: parsed.seasonNumber,
+              episodeNumber: parsed.episodeNumber ?? 1,
+              title:
+                parsed.mediaType === 'tv'
+                  ? `第${parsed.episodeNumber ?? 1}集`
+                  : parsed.cleanTitle,
+              filePath: entry.filePath,
+              rawUrl: entry.rawUrl,
+              fileSize: entry.size,
+              specs: parsed.specs,
+              subtitles: entry.subtitles || [],
+              addedAt: now,
+            };
+
+            libraryStoreService.upsertItemAndEpisode(itemRecord, epRecord, {
+              fileKey,
+              sourceId: source.id,
+              filePath: entry.filePath,
+              etag: entry.etag,
+              lastModified: entry.lastModified,
+              size: entry.size,
+              itemId,
+              episodeId,
+              scannedAt: now,
+            });
+
+            if (!itemRecord.matched) {
+              const holder = itemIdsToScrape.get(itemId) || {
+                title: parsed.cleanTitle,
+                year: parsed.year,
+                mediaType: parsed.mediaType,
+                seasons: new Set<number>(),
+              };
+              holder.seasons.add(parsed.seasonNumber);
+              itemIdsToScrape.set(itemId, holder);
+            }
+          }
+        }
+
+        if (!hitAnyValidDir) {
+          await tryRefreshAlistDirCache(source, source.url);
+        }
+      }
+
+      const hasTmdbKey = Boolean(storeService.getSettings().tmdbApiKey?.trim());
+      const toScrapeList = Array.from(itemIdsToScrape.entries());
+      let scrapedCount = 0;
+
+      if (hasTmdbKey && toScrapeList.length > 0) {
+        for (const [itemId, info] of toScrapeList) {
+          this.emit(win, {
+            running: true,
+            phase: 'scraping',
+            scannedDirs,
+            discoveredVideos,
+            newVideos,
+            scrapedCount,
+            scrapeTotal: toScrapeList.length,
+            message: `正在获取新片封面（${scrapedCount + 1}/${toScrapeList.length}）：${info.title}`,
+          });
+
+          const meta = await scrapeTmdbMetadata(
+            info.title,
+            info.year,
+            info.mediaType,
+            Array.from(info.seasons)
+          );
+          if (meta) {
+            const cacheKey = `${info.mediaType}_${info.title.toLowerCase()}_${info.year || ''}`;
+            libraryStoreService.setCachedTmdb(cacheKey, meta);
+            libraryStoreService.applyTmdbMetadataToItem(itemId, meta);
+          }
+          scrapedCount += 1;
+        }
+      }
+
+      const done: LibraryScanProgress = {
+        running: false,
+        phase: 'done',
+        scannedDirs,
+        discoveredVideos,
+        newVideos,
+        scrapedCount,
+        scrapeTotal: toScrapeList.length,
+        message:
+          newVideos > 0
+            ? `已自动入库 ${newVideos} 个新视频，首页海报墙已同步更新`
+            : `已完成目标目录刷新（目录内共 ${discoveredVideos} 个视频）`,
+      };
+      this.emit(win, done);
+      this.notifyLibraryUpdated(win);
+      return done;
+    } catch (err) {
+      const errState: LibraryScanProgress = {
+        running: false,
+        phase: 'error',
+        scannedDirs,
+        discoveredVideos,
+        newVideos,
+        scrapedCount: 0,
+        scrapeTotal: 0,
+        message: err instanceof Error ? `增量刷新失败：${err.message}` : '增量刷新失败',
+      };
+      this.emit(win, errState);
+      return errState;
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  /**
+   * 批量重新刮削指定海报墙条目（供首页多选管理使用）
+   */
+  async rescrapeItems(win: BrowserWindow | null, itemIds: string[]): Promise<LibraryScanProgress> {
+    if (this.scanning) return this.lastProgress;
+    this.scanning = true;
+
+    try {
+      const targets = itemIds
+        .map((id) => libraryStoreService.getItemById(id))
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      if (targets.length === 0) {
+        const done: LibraryScanProgress = {
+          running: false,
+          phase: 'done',
+          scannedDirs: 0,
+          discoveredVideos: 0,
+          newVideos: 0,
+          scrapedCount: 0,
+          scrapeTotal: 0,
+          message: '未选择任何影片',
+        };
+        this.emit(win, done);
+        return done;
+      }
+
+      if (!storeService.getSettings().tmdbApiKey?.trim()) {
+        const errState: LibraryScanProgress = {
+          running: false,
+          phase: 'error',
+          scannedDirs: 0,
+          discoveredVideos: 0,
+          newVideos: 0,
+          scrapedCount: 0,
+          scrapeTotal: targets.length,
+          message: '请先在「设置 → 播放与桌面」填写 TMDB API Key',
+        };
+        this.emit(win, errState);
+        return errState;
+      }
+
+      let scrapedCount = 0;
+      let matchedSuccess = 0;
+      for (const item of targets) {
+        const firstEp = item.episodes[0];
+        const reparsed = firstEp ? parseMediaFilename(firstEp.filePath) : null;
+        const cleanName = reparsed?.cleanTitle || item.title;
+        const cleanYear = reparsed?.year || item.year;
+
+        this.emit(win, {
+          running: true,
+          phase: 'scraping',
+          scannedDirs: 0,
+          discoveredVideos: targets.length,
+          newVideos: 0,
+          scrapedCount,
+          scrapeTotal: targets.length,
+          message: `正在批量重刮 TMDB（${scrapedCount + 1}/${targets.length}）：${cleanName}`,
+        });
+
+        const seasons = Array.from(new Set(item.episodes.map((e) => e.seasonNumber || 1)));
+        const meta = await scrapeTmdbMetadata(cleanName, cleanYear, item.mediaType, seasons);
+        if (meta) {
+          libraryStoreService.applyTmdbMetadataToItem(item.id, meta);
+          matchedSuccess += 1;
+        }
+        scrapedCount += 1;
+      }
+
+      const done: LibraryScanProgress = {
+        running: false,
+        phase: 'done',
+        scannedDirs: 0,
+        discoveredVideos: targets.length,
+        newVideos: 0,
+        scrapedCount: matchedSuccess,
+        scrapeTotal: targets.length,
+        message: `批量重刮完成：成功更新 ${matchedSuccess}/${targets.length} 部影片`,
+      };
+      this.emit(win, done);
+      this.notifyLibraryUpdated(win);
       return done;
     } finally {
       this.scanning = false;

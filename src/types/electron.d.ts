@@ -133,6 +133,11 @@ export interface PrismApi {
     getItems: () => Promise<LibraryItemWithEpisodes[]>;
     getItem: (itemId: string) => Promise<LibraryItemWithEpisodes | null>;
     scan: (options?: { sourceId?: string; forceFull?: boolean }) => Promise<LibraryScanProgress>;
+    scanTargeted: (options: {
+      provider?: 'quark' | 'baidu';
+      targetDirPath?: string;
+      expectedTitle?: string;
+    }) => Promise<LibraryScanProgress>;
     getScanProgress: () => Promise<LibraryScanProgress>;
     rematchTmdb: (
       itemId: string,
@@ -140,11 +145,14 @@ export interface PrismApi {
       tmdbId: number
     ) => Promise<{ ok: boolean; item?: LibraryItemWithEpisodes | null; message?: string }>;
     rescrapeUnmatched: () => Promise<LibraryScanProgress>;
+    rescrapeItems: (itemIds: string[]) => Promise<LibraryScanProgress>;
     renameItem: (itemId: string, newTitle: string) => Promise<unknown>;
     removeItem: (itemId: string) => Promise<boolean>;
+    removeItems: (itemIds: string[]) => Promise<number>;
     removeSource: (sourceId: string) => Promise<boolean>;
     clear: () => Promise<boolean>;
     onScanProgress: (cb: (progress: LibraryScanProgress) => void) => () => void;
+    onLibraryUpdated: (cb: () => void) => () => void;
   };
   webdav: {
     listDir: (sourceId: string, dirPathOrUrl?: string) => Promise<WebDavEntry[]>;

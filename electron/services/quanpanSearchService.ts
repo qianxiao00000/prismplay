@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import https from 'https';
+import { net } from 'electron';
 import {
   OnlinePanProvider,
   OnlinePanSearchItem,
@@ -30,7 +31,7 @@ const NON_VIDEO_REGEX =
 const VIDEO_HINT_REGEX =
   /(?:4k|2160p|1080p|720p|蓝光|原盘|remux|bluray|blu-ray|web-dl|webrip|hdr|杜比|双语|多音轨|国英|国粤|中字|中英|字幕|电影|剧集|全集|美剧|韩剧|日剧|动漫|纪录片|mkv|mp4|hevc|x265|x264|高码|未删减|导演剪辑|imax)/i;
 
-function httpsJson(
+async function httpsJson(
   urlStr: string,
   options: {
     method?: 'GET' | 'POST';
@@ -39,18 +40,42 @@ function httpsJson(
     timeoutMs?: number;
   } = {}
 ): Promise<{ status: number; body: string }> {
+  const method = options.method || 'GET';
+  const headers: Record<string, string> = {
+    'User-Agent': DESKTOP_UA,
+    Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    Referer: `${QUANPAN_ORIGIN}/`,
+    ...(method !== 'GET' ? { Origin: QUANPAN_ORIGIN } : {}),
+    ...(options.headers || {}),
+  };
+
+  // 在 Electron 主进程中优先使用 net.fetch（自动继承应用代理配置与 Chromium 网络栈）
+  if (net && typeof net.fetch === 'function') {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs || 15000);
+    try {
+      const resp = await net.fetch(urlStr, {
+        method,
+        headers,
+        body: options.body,
+        signal: controller.signal,
+      });
+      const text = await resp.text();
+      return { status: resp.status, body: text };
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw new Error('全盘搜索请求超时');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const bodyBuf = options.body ? Buffer.from(options.body, 'utf-8') : undefined;
-    const method = options.method || 'GET';
-    const headers: Record<string, string> = {
-      'User-Agent': DESKTOP_UA,
-      Accept: 'application/json, text/plain, */*',
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      Referer: `${QUANPAN_ORIGIN}/`,
-      ...(method !== 'GET' ? { Origin: QUANPAN_ORIGIN } : {}),
-      ...(options.headers || {}),
-    };
     if (bodyBuf) headers['Content-Length'] = String(bodyBuf.length);
 
     const req = https.request(

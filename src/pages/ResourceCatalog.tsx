@@ -84,6 +84,7 @@ export const ResourceCatalog: React.FC = () => {
     libraryItems,
     scanProgress,
     startLibraryScan,
+    scanTargetedImport,
     refreshLibrary,
     openLibraryDetail,
     showToast,
@@ -388,11 +389,25 @@ export const ResourceCatalog: React.FC = () => {
   };
 
   const handlePostTransfer = useCallback(
-    async (item: SheetResourceItem, autoScan: boolean): Promise<LibraryItemWithEpisodes | null> => {
+    async (
+      item: SheetResourceItem,
+      autoScan: boolean,
+      targetDirPath?: string
+    ): Promise<LibraryItemWithEpisodes | null> => {
       setImportedIds((prev) => new Set(prev).add(item.id));
       if (!autoScan) return null;
 
-      await startLibraryScan();
+      // 仅针对本次保存目录强刷 Alist 缓存并增量扫描入库，1~3 秒完成并自动同步更新首页海报墙
+      await scanTargetedImport({
+        provider: item.provider,
+        targetDirPath:
+          targetDirPath ||
+          (item.provider === 'quark'
+            ? accounts.quark.defaultDirPath
+            : accounts.baidu.defaultDirPath) ||
+          '/PrismPlay',
+        expectedTitle: item.title,
+      });
       await refreshLibrary();
 
       const latestItems = (await window.prismApi?.library.getItems()) || [];
@@ -404,7 +419,7 @@ export const ResourceCatalog: React.FC = () => {
         }) || null
       );
     },
-    [refreshLibrary, startLibraryScan]
+    [accounts.baidu.defaultDirPath, accounts.quark.defaultDirPath, refreshLibrary, scanTargetedImport]
   );
 
   const handleQuickImport = async (item: SheetResourceItem) => {
@@ -435,12 +450,12 @@ export const ResourceCatalog: React.FC = () => {
         return;
       }
 
-      setQuickBusyMap((prev) => ({ ...prev, [item.id]: '扫描中…' }));
-      const matched = await handlePostTransfer(item, true);
+      setQuickBusyMap((prev) => ({ ...prev, [item.id]: '自动入库…' }));
+      const matched = await handlePostTransfer(item, true, res.targetDirPath);
       if (matched) {
-        showToast(`《${matched.title}》已导入并入库，点击即可观看！`, 'success');
+        showToast(`《${matched.title}》已自动入库并更新至首页海报墙！`, 'success');
       } else {
-        showToast(`${res.message}，扫描已完成`, 'success');
+        showToast(`${res.message}，目标目录已刷新并同步首页`, 'success');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入网盘失败', 'warning');

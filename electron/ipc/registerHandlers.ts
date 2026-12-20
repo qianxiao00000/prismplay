@@ -346,6 +346,15 @@ export function registerIpcHandlers(controls: MainWindowControls) {
       return webdavScanner.scanWebDavSources(controls.getWindow(), options);
     }
   );
+  ipcMain.handle(
+    'library:scanTargeted',
+    async (
+      _e,
+      options: { provider?: 'quark' | 'baidu'; targetDirPath?: string; expectedTitle?: string }
+    ) => {
+      return webdavScanner.scanTargetedImport(controls.getWindow(), options);
+    }
+  );
   ipcMain.handle('library:getScanProgress', () => webdavScanner.getProgress());
   ipcMain.handle(
     'library:rematchTmdb',
@@ -357,17 +366,30 @@ export function registerIpcHandlers(controls: MainWindowControls) {
       const meta = await fetchTmdbDetailById(mediaType, tmdbId, seasons);
       if (!meta) return { ok: false, message: '无法从 TMDB 拉取该条目详情' };
       const updated = libraryStoreService.applyTmdbMetadataToItem(itemId, meta);
+      controls.getWindow()?.webContents.send('library:updated', { updatedAt: Date.now() });
       return { ok: Boolean(updated), item: updated };
     }
   );
   ipcMain.handle('library:rescrapeUnmatched', async () => {
     return webdavScanner.rescrapeUnmatched(controls.getWindow());
   });
+  ipcMain.handle('library:rescrapeItems', async (_e, itemIds: string[]) => {
+    return webdavScanner.rescrapeItems(controls.getWindow(), itemIds);
+  });
   ipcMain.handle('library:renameItem', (_e, itemId: string, newTitle: string) => {
-    return libraryStoreService.renameItem(itemId, newTitle);
+    const res = libraryStoreService.renameItem(itemId, newTitle);
+    controls.getWindow()?.webContents.send('library:updated', { updatedAt: Date.now() });
+    return res;
   });
   ipcMain.handle('library:removeItem', (_e, itemId: string) => {
-    return libraryStoreService.removeItem(itemId);
+    const ok = libraryStoreService.removeItem(itemId);
+    if (ok) controls.getWindow()?.webContents.send('library:updated', { updatedAt: Date.now() });
+    return ok;
+  });
+  ipcMain.handle('library:removeItems', (_e, itemIds: string[]) => {
+    const count = libraryStoreService.removeItems(itemIds);
+    if (count > 0) controls.getWindow()?.webContents.send('library:updated', { updatedAt: Date.now() });
+    return count;
   });
   ipcMain.handle('library:removeSource', (_e, sourceId: string) => {
     libraryStoreService.removeSourceItems(sourceId);

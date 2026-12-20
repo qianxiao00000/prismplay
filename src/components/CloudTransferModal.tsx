@@ -31,7 +31,11 @@ interface CloudTransferModalProps {
   onClose: () => void;
   onLogin: () => Promise<CloudAccountStatus | null>;
   onSaveDefaultDir: (dirId: string, dirPath: string) => Promise<void>;
-  onTransferComplete: (item: SheetResourceItem, autoScan: boolean) => Promise<LibraryItemWithEpisodes | null>;
+  onTransferComplete: (
+    item: SheetResourceItem,
+    autoScan: boolean,
+    targetDirPath?: string
+  ) => Promise<LibraryItemWithEpisodes | null>;
   onOpenLibraryItem: (libItem: LibraryItemWithEpisodes) => void;
 }
 
@@ -201,17 +205,17 @@ export const CloudTransferModal: React.FC<CloudTransferModalProps> = ({
 
       if (autoScan) {
         setPhase('scanning');
-        setStatusMessage(`${res.message}，正在自动扫描云盘并刮削 TMDB 海报…`);
-        const libMatch = await onTransferComplete(item, true);
+        setStatusMessage(`${res.message}，正在自动增量刷新保存目录并更新首页海报墙…`);
+        const libMatch = await onTransferComplete(item, true, res.targetDirPath || targetDirPath);
         setReadyLibItem(libMatch);
         setPhase('done');
         setStatusMessage(
           libMatch
-            ? `已入库《${libMatch.title}》，现在就可以直接观看！`
-            : `${res.message}。扫描已完成，如未出现请检查 Alist 扫描根目录是否包含「${targetDirPath}」`
+            ? `已自动入库《${libMatch.title}》并同步到首页海报墙，现在即可观看！`
+            : `${res.message}。目标目录「${res.targetDirPath || targetDirPath}」已自动刷新`
         );
       } else {
-        await onTransferComplete(item, false);
+        await onTransferComplete(item, false, res.targetDirPath || targetDirPath);
         setPhase('done');
         setStatusMessage(res.message);
       }

@@ -163,9 +163,21 @@ export const Player: React.FC = () => {
   const [volumePercent, setVolumePercent] = useState(100);
   const [nightVoiceMode, setNightVoiceMode] = useState(false);
 
-  // 窗口级原生全屏状态（主进程原子切换 + 自动保存/恢复全屏前最大化与窗口尺寸，彻底修复双击缩小错乱）
+  // 窗口级原生全屏状态（主进程原子切换 + leave-full-screen 精准恢复尺寸，彻底杜绝与 DOM 全屏打架）
   const isFullscreen = isFullScreen;
+  const lastFullscreenTriggerRef = useRef(0);
   const toggleFullscreen = useCallback(async (target?: boolean) => {
+    const now = Date.now();
+    if (typeof target !== 'boolean' && now - lastFullscreenTriggerRef.current < 260) {
+      return;
+    }
+    lastFullscreenTriggerRef.current = now;
+
+    // 若浏览器层意外存在 DOM 全屏，先清理避免双全屏叠层
+    if (document.fullscreenElement) {
+      await document.exitFullscreen?.().catch(() => {});
+    }
+
     let nextState = false;
     if (window.prismApi) {
       nextState =
@@ -1117,6 +1129,8 @@ export const Player: React.FC = () => {
     const streamUrl = resolvedPlayUrl;
     const isM3u8 = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.includes('m3u8');
 
+    // 彻底关闭 Artplayer 内置双击 DOM 全屏，由外层舞台独占 Electron 原生窗口全屏切换
+    Artplayer.DBCLICK_FULLSCREEN = false;
     const art = new Artplayer({
       container: containerRef.current,
       url: streamUrl,
@@ -1730,6 +1744,7 @@ export const Player: React.FC = () => {
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent) => {
+    e.preventDefault();
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     if (e.clientY > rect.bottom - 92 || e.clientY < rect.top + 56) return;
     if (clickTimerRef.current) {
@@ -2061,10 +2076,10 @@ export const Player: React.FC = () => {
           </div>
         )}
 
-        {/* Artplayer 纯净视频内核容器（底栏与遮罩全部交由原生影院控制栏接管） */}
+        {/* Artplayer 纯净视频内核容器（禁用内部点击/双击劫持，全部鼠标与全屏交互由外层舞台独占处理） */}
         <div
           ref={containerRef}
-          className="w-full h-full [&_.art-bottom]:!hidden [&_.art-mask]:!hidden [&_.art-loading]:!hidden [&_.art-notice]:!hidden [&_.art-contextmenus]:!hidden"
+          className="pointer-events-none w-full h-full [&_.art-bottom]:!hidden [&_.art-mask]:!hidden [&_.art-loading]:!hidden [&_.art-notice]:!hidden [&_.art-contextmenus]:!hidden"
         />
 
         {/* 居中毛玻璃缓冲 / 拖动续流加载指示器 */}

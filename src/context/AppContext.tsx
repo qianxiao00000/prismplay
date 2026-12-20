@@ -53,6 +53,11 @@ interface AppContextValue {
   refreshStore: () => Promise<void>;
   refreshLibrary: () => Promise<void>;
   startLibraryScan: (options?: { sourceId?: string; forceFull?: boolean }) => Promise<void>;
+  scanTargetedImport: (options: {
+    provider?: 'quark' | 'baidu';
+    targetDirPath?: string;
+    expectedTitle?: string;
+  }) => Promise<void>;
   saveSources: (next: SourceConfig[]) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   addSearchHistory: (keyword: string) => Promise<void>;
@@ -246,6 +251,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         void refreshLibrary();
       }
     });
+    const unsubLibUpdated = api.library.onLibraryUpdated(() => {
+      void refreshLibrary();
+    });
     const unsubAlist = api.alist.onStatus((st) => setAlistStatus(st));
 
     return () => {
@@ -254,6 +262,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubMini();
       unsubUpdater();
       unsubScan();
+      unsubLibUpdated();
       unsubAlist();
     };
   }, [refreshStore, refreshLibrary]);
@@ -269,6 +278,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [refreshLibrary, showToast]
+  );
+
+  const scanTargetedImport = useCallback(
+    async (options: {
+      provider?: 'quark' | 'baidu';
+      targetDirPath?: string;
+      expectedTitle?: string;
+    }) => {
+      if (!window.prismApi) return;
+      const res = await window.prismApi.library.scanTargeted(options);
+      setScanProgress(res);
+      await refreshLibrary();
+    },
+    [refreshLibrary]
   );
 
   const saveSources = useCallback(async (next: SourceConfig[]) => {
@@ -481,6 +504,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshStore,
         refreshLibrary,
         startLibraryScan,
+        scanTargetedImport,
         saveSources,
         updateSettings,
         addSearchHistory,

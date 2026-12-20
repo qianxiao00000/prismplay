@@ -348,17 +348,36 @@ function extractTitleMetadata(rawTitle: string): {
   const yearMatch = working.match(/(?:^|[^\d])((?:19|20)\d{2})(?:[^\d]|$)/);
   const year = yearMatch ? yearMatch[1] : undefined;
 
-  // 提取干净主片名用于展示与媒体库比对
+  // 提取干净主片名用于展示与媒体库比对（清除防和谐符号如 丨｜-、前缀索引字母及末尾元数据括号块）
   let clean = working
-    .replace(/[【\[](?:正式版|TC|高码|未删减|蓝光原盘|4K[^】\]]*|1080P[^】\]]*|\d+(?:\.\d+)?\s*[GT]B)[】\]]/gi, '')
-    .replace(/\b(?:4K|2160P|1080P|720P|HDR|DV|REMUX|BLURAY|WEBRIP|WEB-DL|TC)\b/gi, '')
-    .replace(/正式版|蓝光原盘|国粤双轨|国语中字|中英双字/g, '')
-    .replace(/[（(]\s*(?:19|20)\d{2}\s*[)）]/g, '')
+    .replace(/^[A-Za-z]\s*[-._、，\s]\s*(?=[\u4e00-\u9fa50-9])/u, '')
+    .replace(/[【\[][^】\]]{1,80}[】\]]/g, ' ')
+    .replace(/[（(]\s*(?:\d{1,2}|(?:19|20)\d{2}[^)）]{0,12})\s*[)）]/g, ' ')
+    .replace(/\?{2,}/g, ' ')
+    .replace(/([a-zA-Z\u4e00-\u9fa5])\?(?=\s|$)/g, '$1')
+    .replace(/[丨｜│|*#~]+/g, '')
+    .replace(/([\u4e00-\u9fa50-9])\s*[-—–_]+\s*(?=[\u4e00-\u9fa50-9])/gu, '$1')
+    .replace(/([\u4e00-\u9fa50-9])\s*[-—–_]+\s*(?=[\u4e00-\u9fa50-9])/gu, '$1')
+    .replace(/\b(?:4K|2160P|1080P|720P|HDR|HDR10|DV|DOVI|REMUX|BLURAY|BLU-RAY|WEBRIP|WEB-DL|HEVC|X265|X264|TC)\b/gi, ' ')
+    .replace(
+      /(?:完美特效字幕|特效字幕|双语特效字幕|正式版|蓝光原盘|蓝光高码|未删减版?|导演剪辑版?|国粤双轨|国英双语|国语中字|中英双字|中英字幕|高码率?)/g,
+      ' '
+    )
+    .replace(
+      /\s*(?:19|20)\d{2}\s*(?:国产|大陆|中国|美国|英国|韩国|日本|香港|台湾|法国|德国|意大利|印度|加拿大|西班牙|墨西哥|泰国|俄罗斯|欧美|海外)?(?:\s*(?:剧情|喜剧|动作|爱情|科幻|动画|悬疑|惊悚|恐怖|犯罪|战争|历史|奇幻|冒险|纪录片?|家庭|运动|传记|武侠|古装|灾难|音乐|歌舞|文艺|伦理))*\s*$/g,
+      ''
+    )
+    .replace(
+      /\s+(?:(?:剧情|喜剧|动作|爱情|科幻|动画|悬疑|惊悚|恐怖|犯罪|战争|历史|奇幻|冒险|武侠|古装|家庭|传记|纪录片?)[\s/·]*){2,}$/g,
+      ''
+    )
     .replace(/\s*\+\s*/g, ' ')
+    .replace(/\s*[-—–_+:：/\\]+\s*$/g, '')
+    .replace(/^\s*[-—–_+:：/\\]+\s*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!clean) clean = rawTitle.trim();
+  if (!clean) clean = rawTitle.replace(/[丨｜│|]+/g, '').trim();
 
   return {
     title: clean,
@@ -409,6 +428,17 @@ class TencentSheetService {
       const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw) as ResourceCatalogData;
       if (parsed && Array.isArray(parsed.items)) {
+        // 对旧缓存即时应用最新片名防和谐符号清洗规则，无需重新下载表格即可生效
+        parsed.items = parsed.items.map((item) => {
+          const meta = extractTitleMetadata(item.rawTitle || item.title);
+          return {
+            ...item,
+            title: meta.title || item.title,
+            year: item.year || meta.year,
+            tags: meta.tags.length > 0 ? Array.from(new Set([...meta.tags, ...item.tags])).slice(0, 4) : item.tags,
+            note: item.note || meta.note,
+          };
+        });
         this.cachedData = parsed;
         return parsed;
       }

@@ -1,5 +1,5 @@
 import { CloudProvider, SheetResourceItem } from '@/types/media';
-import { normalizeChinese } from '@/utils/chinese';
+import { cleanDisplayTitle, normalizeChinese } from '@/utils/chinese';
 
 export type ResourceCategoryKey =
   | 'all'
@@ -94,7 +94,7 @@ function scoreVariantQuality(item: SheetResourceItem): number {
  * 提炼用于跨版本聚合的主片名 Key（去除尾部年份/地区括注/清晰度，保证同名电影聚合成一条）
  */
 function buildGroupTitleKey(title: string): string {
-  const cleaned = title
+  const cleaned = cleanDisplayTitle(title)
     .replace(/[（(\[【][^）)\]】]{1,24}[）)\]】]/g, ' ')
     .replace(/\b(?:19|20)\d{2}\b/g, ' ')
     .replace(/\s+/g, ' ')
@@ -108,7 +108,10 @@ function buildGroupTitleKey(title: string): string {
 export function groupCatalogItems(items: SheetResourceItem[]): GroupedResource[] {
   const map = new Map<string, GroupedResource>();
 
-  items.forEach((item, idx) => {
+  items.forEach((rawItem, idx) => {
+    const cleanTitle = cleanDisplayTitle(rawItem.title || rawItem.rawTitle);
+    const item: SheetResourceItem =
+      cleanTitle && cleanTitle !== rawItem.title ? { ...rawItem, title: cleanTitle } : rawItem;
     const category = classifySheetName(item.sheetName);
     const titleKey = buildGroupTitleKey(item.title);
     const groupKey = titleKey.length >= 2 ? `${category}::${titleKey}` : `single::${item.id}`;

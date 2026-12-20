@@ -33,6 +33,7 @@ let savedNormalBounds: Rectangle | null = null;
 let wasMaximizedBeforeMini = false;
 let wasMaximizedBeforeFullScreen = false;
 let savedBoundsBeforeFullScreen: Rectangle | null = null;
+let lastFullScreenToggleAt = 0;
 let powerBlockerId: number | null = null;
 let currentBossKey = '';
 
@@ -65,35 +66,49 @@ function setPowerSaveBlocker(active: boolean): boolean {
   }
 }
 
+function restoreWindowAfterFullScreen() {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) return;
+  const shouldMaximize = wasMaximizedBeforeFullScreen;
+  const restoreBounds = savedBoundsBeforeFullScreen;
+  wasMaximizedBeforeFullScreen = false;
+  savedBoundsBeforeFullScreen = null;
+
+  if (shouldMaximize) {
+    if (!mainWindow.isMaximized()) {
+      mainWindow.maximize();
+    }
+  } else {
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    }
+    if (restoreBounds) {
+      mainWindow.setBounds(restoreBounds, false);
+    }
+  }
+}
+
 function setWindowFullScreen(flag?: boolean): boolean {
-  if (!mainWindow) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const now = Date.now();
   const current = mainWindow.isFullScreen();
   const target = typeof flag === 'boolean' ? flag : !current;
   if (target === current) return current;
 
+  // 防止短时间重复双击或连击触发全屏状态竞争
+  if (typeof flag !== 'boolean' && now - lastFullScreenToggleAt < 260) {
+    return current;
+  }
+  lastFullScreenToggleAt = now;
+
   if (target) {
     wasMaximizedBeforeFullScreen = mainWindow.isMaximized();
-    if (!wasMaximizedBeforeFullScreen) {
-      savedBoundsBeforeFullScreen = mainWindow.getBounds();
-    } else {
-      // Windows 无边框最大化窗口直接 setFullScreen(true) 再退出时容易错位，先 unmaximize 再全屏最稳妥
-      mainWindow.unmaximize();
-    }
+    savedBoundsBeforeFullScreen = wasMaximizedBeforeFullScreen
+      ? mainWindow.getNormalBounds()
+      : mainWindow.getBounds();
     mainWindow.setFullScreen(true);
     return true;
   } else {
     mainWindow.setFullScreen(false);
-    // 延迟一帧恢复全屏前窗口状态，防止 Windows 退出全屏瞬间最大化/尺寸错乱
-    setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) return;
-      if (wasMaximizedBeforeFullScreen) {
-        mainWindow.maximize();
-      } else if (savedBoundsBeforeFullScreen) {
-        mainWindow.setBounds(savedBoundsBeforeFullScreen, false);
-      }
-      wasMaximizedBeforeFullScreen = false;
-      savedBoundsBeforeFullScreen = null;
-    }, 60);
     return false;
   }
 }
@@ -285,6 +300,10 @@ function createWindow() {
 
   mainWindow.on('leave-full-screen', () => {
     mainWindow?.webContents.send('window:fullScreenChanged', false);
+    // 在原生退出全屏事件完成后的下一帧精准恢复窗口最大化状态或原始尺寸
+    setTimeout(() => {
+      restoreWindowAfterFullScreen();
+    }, 30);
   });
 
   mainWindow.on('close', (event) => {

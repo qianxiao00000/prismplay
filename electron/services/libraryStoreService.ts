@@ -325,26 +325,39 @@ class LibraryStoreService {
   }
 
   removeItem(itemId: string): boolean {
+    return this.removeItems([itemId]) > 0;
+  }
+
+  removeItems(itemIds: string[]): number {
     this.ensureSyncedDir();
+    const idSet = new Set(itemIds.filter(Boolean));
+    if (idSet.size === 0) return 0;
+
     const items = this.store.get('items') || {};
-    if (!items[itemId]) return false;
-    delete items[itemId];
+    let removed = 0;
+    for (const id of idSet) {
+      if (items[id]) {
+        delete items[id];
+        removed += 1;
+      }
+    }
+    if (removed === 0) return 0;
     this.store.set('items', items);
 
     const episodes = this.store.get('episodes') || {};
     const keptEpisodes: Record<string, LibraryEpisodeRecord> = {};
     for (const [k, ep] of Object.entries(episodes)) {
-      if (ep.itemId !== itemId) keptEpisodes[k] = ep;
+      if (!idSet.has(ep.itemId)) keptEpisodes[k] = ep;
     }
     this.store.set('episodes', keptEpisodes);
 
     const scanned = this.store.get('scannedFiles') || {};
     const keptScanned: Record<string, ScannedFileIndex> = {};
     for (const [k, idx] of Object.entries(scanned)) {
-      if (idx.itemId !== itemId) keptScanned[k] = idx;
+      if (!idSet.has(idx.itemId)) keptScanned[k] = idx;
     }
     this.store.set('scannedFiles', keptScanned);
-    return true;
+    return removed;
   }
 
   clearLibrary() {

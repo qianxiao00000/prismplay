@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -13,12 +15,15 @@ import {
   RefreshCw,
   SearchCheck,
   Sparkles,
+  Square,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import { libraryItemToMedia, useApp } from '@/context/AppContext';
 import { HistoryItem, LibraryItemWithEpisodes } from '@/types/media';
 import { EmptyOnboarding } from '@/components/EmptyOnboarding';
+import { HomeRecommendations } from '@/components/HomeRecommendations';
 import { ContinueWatchCard } from '@/components/MediaCard';
 import { TmdbMatchModal } from '@/components/TmdbMatchModal';
 import { CloudDriveBadge, detectLibraryItemDrive } from '@/utils/cloudDrive';
@@ -53,6 +58,22 @@ export const Home: React.FC = () => {
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<LibraryItemWithEpisodes | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+
+  // 海报墙多选批量管理状态（支持点击多选 + Shift 区间连选 + 全选/反选）
+  const [manageMode, setManageMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const toggleManageMode = () => {
+    setManageMode((prev) => {
+      if (prev) {
+        setSelectedIds(new Set());
+        setLastSelectedIdx(null);
+      }
+      return !prev;
+    });
+  };
 
   useEffect(() => {
     const close = () => setContextMenu(null);
@@ -232,11 +253,80 @@ export const Home: React.FC = () => {
   const activeHero = heroItems[heroIdx] || null;
   const isEmptyApp = webdavSources.length === 0 && libraryItems.length === 0;
 
+  const handleToggleCardSelect = (idx: number, itemId: string, shiftKey: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedIdx !== null) {
+        const start = Math.min(lastSelectedIdx, idx);
+        const end = Math.max(lastSelectedIdx, idx);
+        for (let i = start; i <= end; i += 1) {
+          const target = filteredLibraryItems[i];
+          if (target) next.add(target.id);
+        }
+      } else if (next.has(itemId)) {
+        next.delete(itemId);
+      } else {
+        next.add(itemId);
+      }
+      return next;
+    });
+    setLastSelectedIdx(idx);
+  };
+
+  const handleSelectAllFiltered = () => {
+    if (selectedIds.size === filteredLibraryItems.length && filteredLibraryItems.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredLibraryItems.map((i) => i.id)));
+    }
+  };
+
+  const handleInvertSelection = () => {
+    setSelectedIds((prev) => {
+      const next = new Set<string>();
+      for (const item of filteredLibraryItems) {
+        if (!prev.has(item.id)) next.add(item.id);
+      }
+      return next;
+    });
+  };
+
+  const handleBatchRemove = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || !window.prismApi || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const count = await window.prismApi.library.removeItems(ids);
+      await refreshLibrary();
+      setSelectedIds(new Set());
+      setLastSelectedIdx(null);
+      showToast(`已从海报墙批量移除 ${count} 部影片`, 'info');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchRescrape = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || !window.prismApi || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const res = await window.prismApi.library.rescrapeItems(ids);
+      await refreshLibrary();
+      if (res?.message) {
+        showToast(res.message, res.phase === 'error' ? 'warning' : 'success');
+      }
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto bg-[#0C0D11]">
       {isEmptyApp ? (
-        <div className="px-6 py-6">
+        <div className="px-6 py-6 space-y-8">
           <EmptyOnboarding />
+          <HomeRecommendations />
         </div>
       ) : (
         <div className="pb-12">
@@ -369,6 +459,9 @@ export const Home: React.FC = () => {
               </section>
             )}
 
+            {/* 2.5 私藏必看 113 部精选推荐（支持一键播放 / 一键导入网盘 / 搜全网） */}
+            <HomeRecommendations />
+
             {/* 3. 吸顶精简筛选工具栏 + 影院海报墙 */}
             <section className="space-y-4">
               <div className="sticky top-0 z-20 -mx-7 px-7 py-3 bg-[#0C0D11]/90 backdrop-blur-xl border-b border-white/[0.05] space-y-2.5">
@@ -489,6 +582,21 @@ export const Home: React.FC = () => {
                     </button>
                   )}
 
+                  {libraryItems.length > 0 && (
+                    <button
+                      onClick={toggleManageMode}
+                      title="开启多选模式，批量移除或重新刮削影片（按住 Shift 支持连选）"
+                      className={`h-8 px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                        manageMode
+                          ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                          : 'bg-white/[0.05] hover:bg-white/[0.11] border-white/[0.08] text-zinc-200'
+                      }`}
+                    >
+                      <CheckSquare className="w-3.5 h-3.5" />
+                      {manageMode ? '退出多选' : '批量管理'}
+                    </button>
+                  )}
+
                   <button
                     onClick={() => void startLibraryScan()}
                     disabled={scanProgress?.running}
@@ -522,26 +630,45 @@ export const Home: React.FC = () => {
               {/* 海报网格 */}
               {filteredLibraryItems.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-5">
-                  {filteredLibraryItems.map((item) => {
+                  {filteredLibraryItems.map((item, cardIdx) => {
                     const drive = detectLibraryItemDrive(item);
+                    const isSelected = manageMode && selectedIds.has(item.id);
                     return (
                     <button
                       key={item.id}
-                      onClick={() => openLibraryDetail(item)}
+                      onClick={(e) => {
+                        if (manageMode) {
+                          handleToggleCardSelect(cardIdx, item.id, e.shiftKey);
+                        } else {
+                          openLibraryDetail(item);
+                        }
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         setContextMenu({ x: e.clientX, y: e.clientY, item });
                       }}
-                      title={`[${drive.label}] 点击查看详情，右键可重匹配 TMDB 或改名`}
+                      title={
+                        manageMode
+                          ? '点击勾选 / 取消勾选，按住 Shift 可连续多选'
+                          : `[${drive.label}] 点击查看详情，右键可重匹配 TMDB 或改名`
+                      }
                       className="group flex flex-col text-left focus:outline-none"
                     >
-                      <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-sky-400/45 transition-all duration-200 group-hover:-translate-y-1">
+                      <div
+                        className={`relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card transition-all duration-200 ${
+                          isSelected
+                            ? 'ring-2 ring-sky-400 border-sky-400 scale-[0.98]'
+                            : 'group-hover:border-sky-400/45 group-hover:-translate-y-1'
+                        }`}
+                      >
                         {item.posterUrl ? (
                           <img
                             src={item.posterUrl}
                             alt={item.title}
                             loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500"
+                            className={`w-full h-full object-cover transition-transform duration-500 ${
+                              isSelected ? 'brightness-75' : 'group-hover:scale-[1.04]'
+                            }`}
                           />
                         ) : (
                           <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 bg-gradient-to-br from-zinc-800/75 to-zinc-950 p-4 text-center">
@@ -557,19 +684,33 @@ export const Home: React.FC = () => {
 
                         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-60 group-hover:opacity-95 transition-opacity" />
 
-                        {/* 悬停中央柔和播放指示 */}
-                        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                          <div className="w-11 h-11 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow-2xl scale-90 group-hover:scale-100 transition-transform">
-                            <Play className="w-5 h-5 fill-zinc-950 ml-0.5" />
+                        {/* 悬停中央柔和播放指示（多选模式下隐藏播放图标） */}
+                        {!manageMode && (
+                          <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                            <div className="w-11 h-11 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow-2xl scale-90 group-hover:scale-100 transition-transform">
+                              <Play className="w-5 h-5 fill-zinc-950 ml-0.5" />
+                            </div>
                           </div>
-                        </div>
+                        )}
 
-                        {/* 左上角：所属网盘微标（夸克 / 百度） */}
-                        <span
-                          className={`absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded-md backdrop-blur-md text-[10px] font-medium border ${drive.badgeClass}`}
-                        >
-                          {drive.shortLabel}
-                        </span>
+                        {/* 左上角：多选复选框 或 所属网盘微标 */}
+                        {manageMode ? (
+                          <span
+                            className={`absolute top-2.5 left-2.5 w-6 h-6 rounded-lg flex items-center justify-center border shadow-md transition-colors ${
+                              isSelected
+                                ? 'bg-sky-500 border-sky-300 text-white'
+                                : 'bg-black/65 border-white/30 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-4 h-4 stroke-[2.8]" />
+                          </span>
+                        ) : (
+                          <span
+                            className={`absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded-md backdrop-blur-md text-[10px] font-medium border ${drive.badgeClass}`}
+                          >
+                            {drive.shortLabel}
+                          </span>
+                        )}
 
                         {/* 右上角：精致评分徽章 */}
                         {item.rating && item.rating > 0 ? (
@@ -682,6 +823,18 @@ export const Home: React.FC = () => {
             <Edit3 className="w-3.5 h-3.5 text-amber-400" />
             自定义修改显示片名
           </button>
+          <button
+            onClick={() => {
+              const targetId = contextMenu.item.id;
+              setContextMenu(null);
+              setManageMode(true);
+              setSelectedIds(new Set([targetId]));
+            }}
+            className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-white/10 flex items-center gap-2"
+          >
+            <CheckSquare className="w-3.5 h-3.5 text-sky-400" />
+            多选批量管理
+          </button>
           <div className="my-1 border-t border-white/[0.07]" />
           <button
             onClick={async () => {
@@ -746,6 +899,70 @@ export const Home: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 底部多选批量操作悬浮条 */}
+      {manageMode && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-2xl glass-panel border border-sky-400/35 shadow-2xl flex flex-wrap items-center gap-2.5 text-xs">
+          <span className="text-zinc-200 font-medium tabular-nums">
+            已选 <strong className="text-sky-300">{selectedIds.size}</strong> /{' '}
+            {filteredLibraryItems.length} 部
+          </span>
+          <span className="text-[10px] text-zinc-500 hidden sm:inline">（按住 Shift 可连选）</span>
+
+          <div className="w-px h-4 bg-white/10 mx-0.5" />
+
+          <button
+            onClick={handleSelectAllFiltered}
+            className="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200 flex items-center gap-1"
+          >
+            {selectedIds.size === filteredLibraryItems.length && filteredLibraryItems.length > 0 ? (
+              <Square className="w-3 h-3" />
+            ) : (
+              <CheckSquare className="w-3 h-3" />
+            )}
+            {selectedIds.size === filteredLibraryItems.length && filteredLibraryItems.length > 0
+              ? '取消全选'
+              : '全选当前'}
+          </button>
+
+          <button
+            onClick={handleInvertSelection}
+            className="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200"
+          >
+            反选
+          </button>
+
+          <button
+            onClick={() => void handleBatchRescrape()}
+            disabled={selectedIds.size === 0 || batchBusy || scanProgress?.running}
+            className="h-7 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 disabled:opacity-45 text-amber-200 flex items-center gap-1"
+          >
+            {batchBusy ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <SearchCheck className="w-3 h-3" />
+            )}
+            批量重刮 TMDB
+          </button>
+
+          <button
+            onClick={() => void handleBatchRemove()}
+            disabled={selectedIds.size === 0 || batchBusy}
+            className="h-7 px-3 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/40 disabled:opacity-45 text-rose-200 flex items-center gap-1 font-medium"
+          >
+            <Trash2 className="w-3 h-3" />
+            批量移除 ({selectedIds.size})
+          </button>
+
+          <button
+            onClick={toggleManageMode}
+            title="退出批量管理"
+            className="w-7 h-7 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 flex items-center justify-center"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
