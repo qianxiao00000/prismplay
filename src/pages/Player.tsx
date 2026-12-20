@@ -770,7 +770,9 @@ export const Player: React.FC = () => {
         setFfmpegSubtitles(probe.subtitleTracks || []);
 
         if (!isLegacyContainer && probe.needsAudioTranscode) {
-          const curT = artRef.current?.video?.currentTime || startAt;
+          const rawCurT = artRef.current?.video?.currentTime || startAt;
+          // 若仍在片头前 8 秒内，直接从 0s 启动转码，避免关键帧回退造成字幕与进度偏移
+          const curT = rawCurT < 8 ? 0 : rawCurT;
           setUseTranscode(true);
           setTranscodeStartSec(curT);
           const transUrl = await window.prismApi.ffmpeg.getTranscodeUrl(
@@ -1935,6 +1937,10 @@ export const Player: React.FC = () => {
             aspectRatio={pref.aspectRatio}
             subtitleName={subtitleName}
             subtitleOffsetSec={pref.subtitleOffsetSec}
+            subtitleFontSize={pref.subtitleFontSize}
+            subtitleBottomPx={pref.subtitleBottomPx}
+            subtitleColor={pref.subtitleColor || '#FFFFFF'}
+            subtitleBgOpacity={pref.subtitleBgOpacity ?? 0.52}
             webDavSubtitles={allWebDavSubtitles}
             activeWebDavSubtitleUrl={activeWebDavSubUrl}
             embeddedSubtitles={embeddedSubtitles}
@@ -1979,6 +1985,7 @@ export const Player: React.FC = () => {
               updatePref({ subtitleOffsetSec: nextOffset });
               flashHud(`字幕偏移 ${nextOffset > 0 ? `+${nextOffset}` : nextOffset}s`);
             }}
+            onChangeSubtitleStyle={updatePref}
             onSelectAudioTrack={handleSelectAudioTrack}
             onSelectFfmpegAudio={(idx) => void handleSelectFfmpegAudio(idx)}
           />

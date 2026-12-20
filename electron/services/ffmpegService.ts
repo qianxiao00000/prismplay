@@ -262,11 +262,11 @@ class FfmpegService {
       '-analyzeduration',
       '500000',
       '-fflags',
-      '+genpts+discardcorrupt',
+      '+discardcorrupt',
     ];
 
     if (startSec > 0.5) {
-      // 关键：在 -i 之前同时指定 -noaccurate_seek，使音频与 -c:v copy 的视频严格对齐在同一关键帧，防止音画偏移
+      // 关键：在 -i 之前使用 -noaccurate_seek，让视频拷贝与音频转码严格从同一关键帧起点同步
       args.push('-noaccurate_seek', '-ss', startSec.toFixed(2));
     }
 
@@ -289,8 +289,6 @@ class FfmpegService {
       '192k',
       '-ac',
       '2',
-      '-af',
-      'aresample=async=1:min_hard_comp=0.100000:first_pts=0',
       '-avoid_negative_ts',
       'make_zero',
       '-muxdelay',
@@ -299,8 +297,6 @@ class FfmpegService {
       '0',
       '-flush_packets',
       '1',
-      '-frag_duration',
-      '1000000',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
       '-f',

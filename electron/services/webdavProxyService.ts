@@ -41,11 +41,12 @@ const httpsKeepAliveAgent = new https.Agent({
   maxFreeSockets: 16,
 });
 
-// 多线程分片预读参数：4 路并发 × 4MB 分片，首片 2MB 直通秒出首帧
-const PARALLEL_CONCURRENCY = 4;
+// 多线程分片预读参数：懒启动 3 路并发 × 2MB 分片，避免探针阶段误发大请求触发夸克限流
+const PARALLEL_CONCURRENCY = 3;
 const FIRST_CHUNK_BYTES = 2 * 1024 * 1024;
-const PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024;
+const PARALLEL_CHUNK_BYTES = 2 * 1024 * 1024;
 const MIN_PARALLEL_REMAINING = 6 * 1024 * 1024;
+const LAZY_PREFETCH_TRIGGER_BYTES = 512 * 1024;
 
 function makeBasicAuth(source?: SourceConfig): string | undefined {
   if (!source || (!source.username && !source.password)) return undefined;
@@ -422,16 +423,29 @@ class WebDavProxyService {
       }
     };
 
-    // 在流式输出首片的同时立刻启动后续 3 路并发预读！
-    launchAhead(0);
+    // 懒启动并发预读：等首片顺利传出超过 512KB（确认客户端是真正连续播放而非探针），再启动后续并发分片
+    let lazyStarted = false;
+    let firstBytesSent = 0;
 
     try {
       // 1. 零拷贝透传首片（已打开的连接）
       await new Promise<void>((resolve, reject) => {
+        upRes.on('data', (chunk: Buffer) => {
+          firstBytesSent += chunk.length;
+          if (!lazyStarted && firstBytesSent >= LAZY_PREFETCH_TRIGGER_BYTES) {
+            lazyStarted = true;
+            launchAhead(0);
+          }
+        });
         upRes.on('error', reject);
         upRes.on('end', resolve);
         upRes.pipe(res, { end: false });
       });
+
+      if (!aborted && !lazyStarted) {
+        lazyStarted = true;
+        launchAhead(0);
+      }
 
       // 2. 顺序消费预读队列并持续保持 4 路并发窗口
       for (let i = 0; i < tasks.length; i += 1) {

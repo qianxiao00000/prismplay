@@ -48,6 +48,10 @@ export interface PlayerControlBarProps {
   // 字幕快捷菜单数据
   subtitleName: string | null;
   subtitleOffsetSec: number;
+  subtitleFontSize: number;
+  subtitleBottomPx: number;
+  subtitleColor: string;
+  subtitleBgOpacity: number;
   webDavSubtitles: ExternalSubtitleTrack[];
   activeWebDavSubtitleUrl: string | null;
   embeddedSubtitles: EmbeddedTrackInfo[];
@@ -83,6 +87,7 @@ export interface PlayerControlBarProps {
   onPickLocalSubtitle: () => void;
   onClearSubtitle: () => void;
   onAdjustSubtitleOffset: (delta: number) => void;
+  onChangeSubtitleStyle: (patch: Partial<MediaPreference>) => void;
   onSelectAudioTrack: (id: string) => void;
   onSelectFfmpegAudio: (idx: number) => void;
 }
@@ -109,6 +114,10 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   aspectRatio,
   subtitleName,
   subtitleOffsetSec,
+  subtitleFontSize,
+  subtitleBottomPx,
+  subtitleColor,
+  subtitleBgOpacity,
   webDavSubtitles,
   activeWebDavSubtitleUrl,
   embeddedSubtitles,
@@ -141,6 +150,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   onPickLocalSubtitle,
   onClearSubtitle,
   onAdjustSubtitleOffset,
+  onChangeSubtitleStyle,
   onSelectAudioTrack,
   onSelectFfmpegAudio,
 }) => {
@@ -306,6 +316,85 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
                   关闭字幕
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* 快捷样式精调：字号 / 底部位置 / 颜色 / 底框 */}
+          <div className="p-2.5 rounded-lg bg-white/[0.04] border border-white/[0.06] space-y-2 text-[11px]">
+            <div className="flex items-center gap-2">
+              <span className="text-zinc-400 w-10 shrink-0">字号</span>
+              <input
+                type="range"
+                min={14}
+                max={48}
+                value={subtitleFontSize}
+                onChange={(e) =>
+                  onChangeSubtitleStyle({ subtitleFontSize: Number(e.target.value) })
+                }
+                className="flex-1 accent-sky-400 cursor-pointer h-1"
+              />
+              <span className="w-9 text-right font-mono text-zinc-200 tabular-nums">
+                {subtitleFontSize}px
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-zinc-400 w-10 shrink-0">位置</span>
+              <input
+                type="range"
+                min={16}
+                max={200}
+                value={subtitleBottomPx}
+                onChange={(e) =>
+                  onChangeSubtitleStyle({ subtitleBottomPx: Number(e.target.value) })
+                }
+                className="flex-1 accent-sky-400 cursor-pointer h-1"
+              />
+              <span className="w-9 text-right font-mono text-zinc-200 tabular-nums">
+                {subtitleBottomPx}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <div className="flex items-center gap-1">
+                {[
+                  { label: '白', value: '#FFFFFF' },
+                  { label: '黄', value: '#FDE047' },
+                  { label: '青', value: '#7DD3FC' },
+                ].map((c) => (
+                  <button
+                    key={c.value}
+                    onClick={() => onChangeSubtitleStyle({ subtitleColor: c.value })}
+                    className={`px-2 py-0.5 rounded border text-[10px] ${
+                      subtitleColor === c.value
+                        ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                        : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1">
+                {[
+                  { label: '无底', value: 0 },
+                  { label: '柔和', value: 0.52 },
+                  { label: '深黑', value: 0.8 },
+                ].map((o) => (
+                  <button
+                    key={o.label}
+                    onClick={() => onChangeSubtitleStyle({ subtitleBgOpacity: o.value })}
+                    className={`px-2 py-0.5 rounded border text-[10px] ${
+                      Math.abs(subtitleBgOpacity - o.value) < 0.05
+                        ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                        : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
