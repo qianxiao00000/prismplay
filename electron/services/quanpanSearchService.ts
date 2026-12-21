@@ -7,7 +7,8 @@ import {
   OnlinePanSearchResult,
 } from '../shared/types';
 
-const QUANPAN_ORIGIN = 'https://quanpan.xyz';
+const PRIMARY_PANSOU_ORIGIN = 'https://so.252035.xyz';
+const FALLBACK_QUANPAN_ORIGIN = 'https://quanpan.xyz';
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
@@ -38,15 +39,17 @@ async function httpsJson(
     headers?: Record<string, string>;
     body?: string;
     timeoutMs?: number;
+    origin?: string;
   } = {}
 ): Promise<{ status: number; body: string }> {
   const method = options.method || 'GET';
+  const parsedOrigin = options.origin || new URL(urlStr).origin;
   const headers: Record<string, string> = {
     'User-Agent': DESKTOP_UA,
     Accept: 'application/json, text/plain, */*',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-    Referer: `${QUANPAN_ORIGIN}/`,
-    ...(method !== 'GET' ? { Origin: QUANPAN_ORIGIN } : {}),
+    Referer: `${parsedOrigin}/`,
+    ...(method !== 'GET' ? { Origin: parsedOrigin } : {}),
     ...(options.headers || {}),
   };
 
@@ -131,7 +134,13 @@ function parseMetaFromNote(note: string, fallbackKw: string): {
   isVideoLikely: boolean;
   qualityScore: number;
 } {
-  const cleanNote = (note || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleanNote = (note || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u200B-\u200F\uFEFF]/gu, '')
+    .replace(/[丨｜│]+/g, '')
+    .replace(/(?:描述|简介|剧情简介|内容简介)\s*[:：][\s\S]*$/i, '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const isNonVideo = NON_VIDEO_REGEX.test(cleanNote);
   const hasVideoHint = VIDEO_HINT_REGEX.test(cleanNote);
   const isVideoLikely = !isNonVideo || hasVideoHint;
@@ -188,14 +197,15 @@ class QuanpanSearchService {
   private token: string | null = null;
   private tokenExpiresAt = 0;
 
-  private async ensureToken(force = false): Promise<string | null> {
+  private async ensureQuanpanToken(force = false): Promise<string | null> {
     if (!force && this.token && Date.now() < this.tokenExpiresAt - 60000) {
       return this.token;
     }
     try {
-      const res = await httpsJson(`${QUANPAN_ORIGIN}/api/auth/token`, {
+      const res = await httpsJson(`${FALLBACK_QUANPAN_ORIGIN}/api/auth/token`, {
         method: 'GET',
-        timeoutMs: 10000,
+        origin: FALLBACK_QUANPAN_ORIGIN,
+        timeoutMs: 8000,
       });
       if (res.status !== 200) return null;
       const json = JSON.parse(res.body) as { data?: { token?: string; ttl_ms?: number } };
@@ -208,6 +218,92 @@ class QuanpanSearchService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * 优先请求开源 PanSou 官方公开免鉴权节点 (so.252035.xyz)，失败或无响应时自动故障转移至 quanpan.xyz
+   */
+  private async fetchRawSearchPayload(
+    kw: string,
+    options?: { providers?: string[]; refresh?: boolean }
+  ): Promise<{ ok: true; body: string } | { ok: false; message: string }> {
+    const errors: string[] = [];
+
+    // 1. 主节点：PanSou 官方公开标准 API (GET /api/search?kw=...&res=merge)
+    try {
+      const params = new URLSearchParams({
+        kw,
+        res: 'merge',
+      });
+      if (options?.refresh) params.set('refresh', 'true');
+      if (options?.providers && options.providers.length > 0) {
+        params.set('cloud_types', options.providers.join(','));
+      }
+      const primaryUrl = `${PRIMARY_PANSOU_ORIGIN}/api/search?${params.toString()}`;
+      const res = await httpsJson(primaryUrl, {
+        method: 'GET',
+        origin: PRIMARY_PANSOU_ORIGIN,
+        timeoutMs: 16000,
+      });
+      if (res.status >= 200 && res.status < 300 && res.body.trim().startsWith('{')) {
+        return { ok: true, body: res.body };
+      }
+      errors.push(`主节点 HTTP ${res.status}`);
+    } catch (err) {
+      errors.push(`主节点异常：${err instanceof Error ? err.message : '网络错误'}`);
+    }
+
+    // 2. 备用节点：quanpan.xyz（若主节点偶发不可用则尝试）
+    try {
+      const payload: Record<string, unknown> = {
+        kw,
+        res: 'merge',
+        src: 'all',
+      };
+      if (options?.providers && options.providers.length > 0) {
+        payload.cloud_types = options.providers;
+      }
+      if (options?.refresh) {
+        payload.refresh = true;
+      }
+      let token = await this.ensureQuanpanToken(false);
+      let res = await httpsJson(`${FALLBACK_QUANPAN_ORIGIN}/api/search`, {
+        method: 'POST',
+        origin: FALLBACK_QUANPAN_ORIGIN,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-QP-K': token } : {}),
+        },
+        body: JSON.stringify(payload),
+        timeoutMs: 12000,
+      });
+      if (res.status === 403) {
+        token = await this.ensureQuanpanToken(true);
+        if (token) {
+          res = await httpsJson(`${FALLBACK_QUANPAN_ORIGIN}/api/search`, {
+            method: 'POST',
+            origin: FALLBACK_QUANPAN_ORIGIN,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-QP-K': token,
+            },
+            body: JSON.stringify(payload),
+            timeoutMs: 12000,
+          });
+        }
+      }
+      if (res.status >= 200 && res.status < 300 && res.body.trim().startsWith('{')) {
+        return { ok: true, body: res.body };
+      }
+      errors.push(`备用节点 HTTP ${res.status}`);
+    } catch (err) {
+      errors.push(`备用节点异常：${err instanceof Error ? err.message : '网络错误'}`);
+    }
+
+    return {
+      ok: false,
+      message: `全盘搜索节点暂时不可用（${errors.join('；')}），请稍后重试或点击右侧在浏览器中打开`,
+    };
   }
 
   async search(
@@ -227,66 +323,21 @@ class QuanpanSearchService {
     }
 
     const videoOnly = options?.videoOnly !== false;
-    const payload: Record<string, unknown> = {
-      kw,
-      res: 'merge',
-      src: 'all',
-    };
-    if (options?.providers && options.providers.length > 0) {
-      payload.cloud_types = options.providers;
-    }
-    if (options?.refresh) {
-      payload.refresh = true;
-    }
 
     try {
-      let token = await this.ensureToken(false);
-      let res = await httpsJson(`${QUANPAN_ORIGIN}/api/search`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'X-QP-K': token } : {}),
-        },
-        body: JSON.stringify(payload),
-        timeoutMs: 18000,
-      });
-
-      if (res.status === 403) {
-        token = await this.ensureToken(true);
-        res = await httpsJson(`${QUANPAN_ORIGIN}/api/search`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { 'X-QP-K': token } : {}),
-          },
-          body: JSON.stringify(payload),
-          timeoutMs: 18000,
-        });
-      }
-
-      if (res.status < 200 || res.status >= 300) {
-        let detail = '';
-        try {
-          const errJson = JSON.parse(res.body) as { message?: string; error?: string };
-          detail = errJson.message || errJson.error || '';
-        } catch {
-          // ignore
-        }
-        const hint =
-          res.status === 403
-            ? '（站点当前拒绝访问或触发了频率限制，请稍后重试，或点击「打开 quanpan.xyz」在浏览器中使用）'
-            : '';
+      const fetched = await this.fetchRawSearchPayload(kw, options);
+      if (!fetched.ok) {
         return {
           ok: false,
           keyword: kw,
           total: 0,
           items: [],
           countsByProvider: {},
-          message: `全盘搜索接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}${hint}`,
+          message: fetched.message,
         };
       }
 
-      const rawJson = JSON.parse(res.body) as {
+      const rawJson = JSON.parse(fetched.body) as {
         data?: {
           total?: number;
           merged_by_type?: Record<

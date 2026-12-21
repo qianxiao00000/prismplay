@@ -761,7 +761,7 @@ export const Search: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
                     <Globe className="w-4 h-4 text-violet-400" />
-                    全网盘实时搜（quanpan.xyz）
+                    全网盘实时搜（PanSou 全网聚合引擎）
                     {onlineResult?.ok && (
                       <span className="text-xs font-normal text-zinc-500">
                         {onlineItems.length} 条结果
@@ -787,7 +787,7 @@ export const Search: React.FC = () => {
                   <div className="p-5 rounded-2xl cinema-card border border-amber-400/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="text-xs font-medium text-amber-200">
-                        quanpan.xyz 接口暂时受限
+                        全网盘实时搜索暂时不可用
                       </div>
                       <div className="text-[11px] text-zinc-400 leading-relaxed">
                         {onlineResult.message}
