@@ -818,10 +818,11 @@ export const Player: React.FC = () => {
           const fastRes = await window.prismApi.cloud.getQuarkFastStream(rawUrl);
           if (!cancelled && fastRes.ok && fastRes.variants.length > 0) {
             setQuarkFastVariants(fastRes.variants);
+            // 优先选 1080P 超清 / 720P 高清（非 SVIP 夸克账号 100% 稳定起播，SVIP 用户可在右上角一键切 4K）
             const preferred =
-              fastRes.variants.find((v) => v.resolution === '4k') ||
               fastRes.variants.find((v) => v.resolution === 'super') ||
               fastRes.variants.find((v) => v.resolution === 'high') ||
+              fastRes.variants.find((v) => v.resolution === 'normal') ||
               fastRes.variants[0];
             if (preferred) {
               setUseTranscode(false);
@@ -989,15 +990,67 @@ export const Player: React.FC = () => {
 
   const handleRestoreOriginalStream = useCallback(async () => {
     if (!window.prismApi || !currentEpisode?.url) return;
+    const rawUrl = currentEpisode.url;
     const curT = artRef.current?.video?.currentTime || currentTime || 0;
     resumeTimeRef.current = curT;
     setActiveQuarkVariant(null);
     setShowQuarkQualityMenu(false);
     const sourceId = currentEpisode.sourceId || currentRoute?.sourceId || '';
-    const proxyUrl = await window.prismApi.webdav.getPlayUrl(sourceId, currentEpisode.url);
+
+    const cachedProbe = await window.prismApi.ffmpeg
+      .getCachedProbe(sourceId, rawUrl)
+      .catch(() => null);
+    if (cachedProbe?.available) {
+      if (cachedProbe.durationSec > 0) setProbedDuration(cachedProbe.durationSec);
+      setFfmpegAudioTracks(cachedProbe.audioTracks || []);
+      setFfmpegSubtitles(cachedProbe.subtitleTracks || []);
+      setMediaChapters(cachedProbe.chapters || []);
+      if (cachedProbe.needsAudioTranscode) {
+        const transStart = curT < 8 ? 0 : curT;
+        setUseTranscode(true);
+        setTranscodeStartSec(transStart);
+        const transUrl = await window.prismApi.ffmpeg.getTranscodeUrl(sourceId, rawUrl, transStart, 0);
+        setResolvedPlayUrl(transUrl);
+        flashHud('已切回原盘（自动开启 AAC 有声转码）');
+        return;
+      }
+    }
+
+    setUseTranscode(false);
+    setTranscodeStartSec(0);
+    const proxyUrl = await window.prismApi.webdav.getPlayUrl(sourceId, rawUrl);
     setResolvedPlayUrl(proxyUrl);
     flashHud('已切回 WebDAV 原盘直连');
-  }, [currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId, currentTime, flashHud]);
+
+    if (!cachedProbe?.available) {
+      window.setTimeout(() => {
+        void window.prismApi?.ffmpeg
+          .probe(sourceId, rawUrl)
+          .then(async (probe) => {
+            if (!probe?.available) return;
+            if (probe.durationSec > 0) setProbedDuration(probe.durationSec);
+            setFfmpegAudioTracks(probe.audioTracks || []);
+            setFfmpegSubtitles(probe.subtitleTracks || []);
+            setMediaChapters(probe.chapters || []);
+            if (probe.needsAudioTranscode) {
+              const nowT = artRef.current?.video?.currentTime || 0;
+              const startSec = nowT < 8 ? 0 : nowT;
+              setUseTranscode(true);
+              setTranscodeStartSec(startSec);
+              const transUrl = await window.prismApi!.ffmpeg.getTranscodeUrl(
+                sourceId,
+                rawUrl,
+                startSec,
+                0
+              );
+              setResolvedPlayUrl(transUrl);
+              showToast('检测到杜比/DTS 音轨，已自动开启内置 AAC 有声转码', 'info');
+            }
+          })
+          .catch(() => {});
+      }, 2200);
+    }
+  }, [currentEpisode?.url, currentEpisode?.sourceId, currentRoute?.sourceId, currentTime, flashHud, showToast]);
 
   // 挂载 WebDAV 外挂字幕（自动检测编码并转 UTF-8；若解析出 0 条自动清缓存重下一次并明确报错）
   const handleSelectWebDavSubtitle = useCallback(
@@ -1330,6 +1383,25 @@ export const Player: React.FC = () => {
 
     const streamUrl = resolvedPlayUrl;
     const isM3u8 = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.includes('m3u8');
+    const isQuarkFastUrl = streamUrl.includes('/quark-hls/');
+    let quarkFallbackTriggered = false;
+
+    const triggerQuarkFallbackToOriginal = (reason: string) => {
+      if (quarkFallbackTriggered || !isQuarkFastUrl) return;
+      quarkFallbackTriggered = true;
+      showToast(`${reason}，正在自动切换回 WebDAV 原盘直连…`, 'warning');
+      void handleRestoreOriginalStream();
+    };
+
+    // 夸克极速流 8 秒兜底保险：若 8 秒内未能出画（例如非 SVIP 档位受限或分片 403），自动无感切回 WebDAV 原盘
+    const quarkLoadGuardTimer = isQuarkFastUrl
+      ? window.setTimeout(() => {
+          const v = artRef.current?.video;
+          if (!v || v.readyState < 2) {
+            triggerQuarkFallbackToOriginal('夸克极速流响应超时');
+          }
+        }, 8000)
+      : null;
 
     // 彻底关闭 Artplayer 内置双击 DOM 全屏，由外层舞台独占 Electron 原生窗口全屏切换
     Artplayer.DBCLICK_FULLSCREEN = false;
@@ -1355,6 +1427,7 @@ export const Player: React.FC = () => {
         m3u8: (video: HTMLVideoElement, url: string) => {
           if (Hls.isSupported()) {
             let networkRetryCount = 0;
+            let mediaRetryCount = 0;
             const hls = new Hls({
               // 调大缓冲上限 + 快速起播 + 指数退避重试
               maxBufferLength: 60,
@@ -1364,10 +1437,10 @@ export const Player: React.FC = () => {
               enableWorker: true,
               lowLatencyMode: false,
               fragLoadingTimeOut: 12000,
-              fragLoadingMaxRetry: 6,
+              fragLoadingMaxRetry: 3,
               fragLoadingRetryDelay: 800,
-              manifestLoadingMaxRetry: 5,
-              levelLoadingMaxRetry: 5,
+              manifestLoadingMaxRetry: 2,
+              levelLoadingMaxRetry: 2,
             });
             hls.loadSource(url);
             hls.attachMedia(video);
@@ -1375,14 +1448,30 @@ export const Player: React.FC = () => {
               if (!data.fatal) return;
               if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
                 networkRetryCount += 1;
-                if (networkRetryCount <= 5) {
-                  const backoff = Math.min(8000, 600 * Math.pow(2, networkRetryCount - 1));
+                const httpCode = data.response?.code || 0;
+                // 夸克极速流遇到 403/404/502 或重试 2 次失败，立即自动回退 WebDAV 原盘，绝不永久卡死
+                if (isQuarkFastUrl && (httpCode === 403 || httpCode === 404 || httpCode >= 500 || networkRetryCount >= 2)) {
+                  hls.destroy();
+                  triggerQuarkFallbackToOriginal(`夸克极速流不可用 (${httpCode || '网络异常'})`);
+                  return;
+                }
+                if (networkRetryCount <= 4) {
+                  const backoff = Math.min(6000, 600 * Math.pow(2, networkRetryCount - 1));
                   window.setTimeout(() => {
                     hls.startLoad();
                   }, backoff);
                 }
               } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                mediaRetryCount += 1;
+                if (isQuarkFastUrl && mediaRetryCount >= 2) {
+                  hls.destroy();
+                  triggerQuarkFallbackToOriginal('夸克极速流解码不兼容');
+                  return;
+                }
                 hls.recoverMediaError();
+              } else if (isQuarkFastUrl) {
+                hls.destroy();
+                triggerQuarkFallbackToOriginal('夸克极速流加载异常');
               }
             });
             hlsRef.current = hls;
@@ -1403,7 +1492,14 @@ export const Player: React.FC = () => {
     enhancerRef.current.setVolumePercent(video, volumePercent);
     enhancerRef.current.setNightVoiceMode(video, nightVoiceMode);
 
+    const onVideoError = () => {
+      if (isQuarkFastUrl) {
+        triggerQuarkFallbackToOriginal('夸克极速流播放报错');
+      }
+    };
+
     const onLoadedMetadata = () => {
+      if (quarkLoadGuardTimer) window.clearTimeout(quarkLoadGuardTimer);
       applyVideoStyle(video);
       // 探测内封字幕轨与内嵌音轨
       const textTracks = Array.from(video.textTracks || []).map((t, idx) => ({
@@ -1608,6 +1704,7 @@ export const Player: React.FC = () => {
     };
 
     video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('error', onVideoError);
     video.addEventListener('waiting', startStallTimer);
     video.addEventListener('stalled', startStallTimer);
     video.addEventListener('playing', clearStallTimer);
@@ -1642,6 +1739,7 @@ export const Player: React.FC = () => {
     }
 
     return () => {
+      if (quarkLoadGuardTimer) window.clearTimeout(quarkLoadGuardTimer);
       clearStallTimer();
       const realT = useTranscodeRef.current
         ? transcodeStartRef.current + (video.currentTime || 0)
@@ -1654,6 +1752,7 @@ export const Player: React.FC = () => {
       void window.prismApi?.power.setBlocker(false);
 
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      video.removeEventListener('error', onVideoError);
       video.removeEventListener('waiting', startStallTimer);
       video.removeEventListener('stalled', startStallTimer);
       video.removeEventListener('playing', clearStallTimer);

@@ -1161,7 +1161,7 @@ class CloudTransferService {
           body: JSON.stringify({
             fid: exactHit.fid,
             resolutions: 'normal,low,high,super,2k,4k',
-            supports: 'fmp4,m3u8',
+            supports: 'm3u8',
           }),
           timeoutMs: 12000,
         }
@@ -1204,13 +1204,12 @@ class CloudTransferService {
           rankOrder.indexOf((b.resolution || '').toLowerCase())
       );
 
+      // 优先选择非 SVIP 也能 100% 播放的 1080P/720P 档位，并做一次极速 HEAD/GET 有效性校验剔除 403 无效档位
       const variants: QuarkPlayVariant[] = [];
       for (const item of rawList) {
+        const rawUrl = item.video_info!.url!;
         const resKey = (item.resolution || 'high').toLowerCase();
-        const proxyUrl = await webdavProxyService.createQuarkHlsProxyUrl(
-          item.video_info!.url!,
-          cookie
-        );
+        const proxyUrl = await webdavProxyService.createQuarkHlsProxyUrl(rawUrl, cookie);
         variants.push({
           resolution: resKey,
           label: labelMap[resKey] || resKey.toUpperCase(),

@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, session as electronSession } from 'electron';
 import { ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -74,6 +74,29 @@ function isLoopbackHost(urlStr: string): boolean {
     return h === '127.0.0.1' || h === 'localhost' || h === '::1';
   } catch {
     return false;
+  }
+}
+
+function isQuarkRelatedUrl(urlStr: string): boolean {
+  const lower = (urlStr || '').toLowerCase();
+  try {
+    const decoded = decodeURIComponent(lower);
+    if (decoded.includes('夸克') || decoded.includes('quark') || decoded.includes('.uc.cn')) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return lower.includes('quark.cn') || lower.includes('uc.cn');
+}
+
+async function getSavedQuarkCookieQuiet(): Promise<string> {
+  try {
+    const ses = electronSession.fromPartition('persist:prism-cloud-auth');
+    const cookies = await ses.cookies.get({ url: 'https://pan.quark.cn' });
+    return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  } catch {
+    return '';
   }
 }
 
@@ -199,8 +222,20 @@ class WebDavProxyService {
   private quarkHlsSessions = new Map<string, QuarkHlsSession>();
   private redirectCache = new Map<string, RedirectCacheEntry>();
   private hotRegionCache = new Map<string, HotRegionCacheEntry>();
-  private warmUpInFlight = new Set<string>();
+  private warmUpInFlight = new Map<string, () => void>();
   private activeTranscodeProcs = new Map<string, ChildProcess>();
+
+  private abortWarmUp(cacheKey: string) {
+    const cancel = this.warmUpInFlight.get(cacheKey);
+    if (cancel) {
+      this.warmUpInFlight.delete(cacheKey);
+      try {
+        cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   private evictOldHotRegions() {
     if (this.hotRegionCache.size <= MAX_HOT_SESSIONS) return;
@@ -277,15 +312,25 @@ class WebDavProxyService {
   async warmUpStream(sourceId: string, rawUrl: string): Promise<{ ok: boolean }> {
     if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return { ok: false };
     const source = storeService.getSources().find((s) => s.id === sourceId);
+    // 夸克网盘对并发连接限制极严，详情页不做提前拉流预热，防止与点击播放瞬间抢占唯一连接导致卡死
+    if (isQuarkRelatedUrl(rawUrl) || isQuarkRelatedUrl(source?.name || '')) {
+      return { ok: true };
+    }
     const cacheKey = `${source?.id || ''}::${rawUrl}`;
     if (this.warmUpInFlight.has(cacheKey)) return { ok: true };
-    this.warmUpInFlight.add(cacheKey);
+
+    let aborted = false;
+    let activeCleanup: (() => void) | null = null;
+    this.warmUpInFlight.set(cacheKey, () => {
+      aborted = true;
+      activeCleanup?.();
+    });
 
     try {
       const proxyUrl = await this.createPlayableProxyUrl(sourceId, rawUrl);
       const existingHot = this.hotRegionCache.get(cacheKey);
 
-      if (!existingHot?.head) {
+      if (!existingHot?.head && !aborted) {
         const opened = await this.openUpstreamStream(
           rawUrl,
           source,
@@ -293,6 +338,14 @@ class WebDavProxyService {
           `bytes=0-${HOT_HEAD_BYTES - 1}`,
           false
         );
+        activeCleanup = () => {
+          opened.res.destroy();
+          opened.req.destroy();
+        };
+        if (aborted) {
+          activeCleanup();
+          return { ok: false };
+        }
         const status = opened.res.statusCode || 0;
         const totalSize =
           parseContentRangeTotal(
@@ -309,6 +362,12 @@ class WebDavProxyService {
             const chunks: Buffer[] = [];
             let got = 0;
             opened.res.on('data', (c: Buffer) => {
+              if (aborted) {
+                opened.res.destroy();
+                opened.req.destroy();
+                resolve(Buffer.alloc(0));
+                return;
+              }
               chunks.push(c);
               got += c.length;
               if (got >= HOT_HEAD_BYTES) {
@@ -321,7 +380,7 @@ class WebDavProxyService {
             opened.res.on('error', () => resolve(Buffer.concat(chunks)));
           });
 
-          if (headBuf.length > 0) {
+          if (!aborted && headBuf.length > 0) {
             this.hotRegionCache.set(cacheKey, {
               totalSize,
               contentType,
@@ -336,9 +395,9 @@ class WebDavProxyService {
         }
       }
 
-      // 顺手预探测音轨与章节（优先命中磁盘缓存，不重复探测；即使探测也会直接命中刚刚缓存的前 2MB 热区，0 额外网盘流量！）
+      // 顺手预探测音轨与章节（优先命中磁盘缓存，不重复探测）
       const stableKey = `${sourceId}::${rawUrl}`;
-      if (!ffmpegService.getCachedProbe(stableKey)) {
+      if (!aborted && !ffmpegService.getCachedProbe(stableKey)) {
         await ffmpegService.probeMedia(proxyUrl, 8000, stableKey).catch(() => null);
       }
 
@@ -497,6 +556,13 @@ class WebDavProxyService {
       }
       if (!currentStrip && auth) {
         headers.Authorization = auth;
+      }
+      // 当 Alist 302 跳转到夸克 CDN 直链时，自动补充本地已登录的夸克 Cookie，避免夸克 CDN 返回 403
+      if (currentStrip && !isLoopbackHost(currentUrl) && isQuarkRelatedUrl(currentUrl)) {
+        const qCookie = await getSavedQuarkCookieQuiet();
+        if (qCookie) {
+          headers.Cookie = qCookie;
+        }
       }
       if (rangeHeader) {
         headers.Range = rangeHeader;
@@ -812,8 +878,9 @@ class WebDavProxyService {
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     const parsedRange = method === 'GET' ? parseRangeHeader(rangeHeader) : null;
 
-    // 先判断缓存中是否已知最终目标仍是本机 Alist（本地代理模式）；本机 Alist 不做多路拆片，走单连接 48MB 顺序大缓存
+    // 先判断缓存中是否已知最终目标仍是本机 Alist（本地代理模式）；本机 Alist 或夸克网盘均不做多路拆片，走单连接 48MB 顺序大缓存
     const cacheKey = `${source?.id || ''}::${session.rawUrl}`;
+    this.abortWarmUp(cacheKey);
 
     // 优先检查首尾 2MB 热区内存缓存（起播读头 / MP4 moov 跳尾 / 音轨探测瞬间 0ms 返回）
     if (this.tryServeFromHotRegion(res, cacheKey, method, parsedRange)) {
@@ -824,9 +891,14 @@ class WebDavProxyService {
     const knownLoopback = Boolean(
       cachedRedirect && cachedRedirect.expiresAt > Date.now() && isLoopbackHost(cachedRedirect.finalUrl)
     );
+    const isQuarkStream =
+      isQuarkRelatedUrl(session.rawUrl) ||
+      isQuarkRelatedUrl(source?.name || '') ||
+      Boolean(cachedRedirect && isQuarkRelatedUrl(cachedRedirect.finalUrl));
 
     const tryParallel = Boolean(
       !knownLoopback &&
+        !isQuarkStream &&
         parsedRange &&
         (parsedRange.end === null || parsedRange.end - parsedRange.start >= MIN_PARALLEL_REMAINING)
     );
@@ -876,9 +948,10 @@ class WebDavProxyService {
       const upRes = opened.res;
       const upStatus = upRes.statusCode || 200;
       const upstreamIsLoopback = isLoopbackHost(opened.finalUrl);
+      const upstreamIsQuark = isQuarkStream || isQuarkRelatedUrl(opened.finalUrl);
 
-      // 外部 302 CDN 且支持 206：启用懒启动 3 路并发预读
-      if (tryParallel && !upstreamIsLoopback && upStatus === 206 && parsedRange) {
+      // 外部 302 CDN（非夸克）且支持 206：启用懒启动 3 路并发预读；夸克严格走单连接 48MB 顺序预读防风控
+      if (tryParallel && !upstreamIsLoopback && !upstreamIsQuark && upStatus === 206 && parsedRange) {
         const totalSize = parseContentRangeTotal(
           typeof upRes.headers['content-range'] === 'string'
             ? upRes.headers['content-range']
@@ -1120,17 +1193,22 @@ class WebDavProxyService {
     }
 
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
-    const headers: Record<string, string> = {
-      Cookie: qSession.cookie,
-      Referer: 'https://pan.quark.cn/',
-      Origin: 'https://pan.quark.cn',
+    const buildHeadersForUrl = (u: string): Record<string, string> => {
+      const h: Record<string, string> = {
+        'Accept-Encoding': 'identity',
+      };
+      if (isQuarkRelatedUrl(u)) {
+        h.Cookie = qSession.cookie;
+        h.Referer = 'https://pan.quark.cn/';
+      }
+      if (rangeHeader) h.Range = rangeHeader;
+      return h;
     };
-    if (rangeHeader) headers.Range = rangeHeader;
 
     this.activeConnections += 1;
     try {
       let currentUrl = targetUrl;
-      let opened = await requestRaw(currentUrl, 'GET', headers, 15000);
+      let opened = await requestRaw(currentUrl, 'GET', buildHeadersForUrl(currentUrl), 15000);
       for (let hop = 0; hop < 4; hop += 1) {
         const st = opened.res.statusCode || 0;
         const loc = opened.res.headers.location;
@@ -1138,7 +1216,7 @@ class WebDavProxyService {
           opened.res.destroy();
           opened.req.destroy();
           currentUrl = new URL(loc, currentUrl).toString();
-          opened = await requestRaw(currentUrl, 'GET', headers, 15000);
+          opened = await requestRaw(currentUrl, 'GET', buildHeadersForUrl(currentUrl), 15000);
         } else {
           break;
         }
@@ -1159,7 +1237,19 @@ class WebDavProxyService {
           upRes.on('end', resolve);
           upRes.on('error', reject);
         });
-        const text = Buffer.concat(chunks).toString('utf-8');
+        const rawBuf = Buffer.concat(chunks);
+        let decodedBuf = rawBuf;
+        const enc = String(upRes.headers['content-encoding'] || '').toLowerCase();
+        try {
+          if (enc.includes('gzip') || (rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b)) {
+            decodedBuf = zlib.gunzipSync(rawBuf);
+          } else if (enc.includes('deflate')) {
+            decodedBuf = zlib.inflateSync(rawBuf);
+          }
+        } catch {
+          decodedBuf = rawBuf;
+        }
+        const text = decodedBuf.toString('utf-8');
         const rewritten = text
           .split(/\r?\n/)
           .map((line) => {
@@ -1177,7 +1267,8 @@ class WebDavProxyService {
             }
             try {
               const abs = new URL(trimmed, currentUrl).toString();
-              return `http://127.0.0.1:${this.port}/quark-hls/${token}/seg?url=${encodeURIComponent(abs)}`;
+              const segPath = abs.toLowerCase().includes('.m3u8') ? 'seg.m3u8' : 'seg';
+              return `http://127.0.0.1:${this.port}/quark-hls/${token}/${segPath}?url=${encodeURIComponent(abs)}`;
             } catch {
               return line;
             }
@@ -1209,11 +1300,17 @@ class WebDavProxyService {
       }
 
       res.writeHead(status, outHeaders);
-      upRes.on('data', (c: Buffer) => this.recordBytes(c.length, 'quark-hls'));
-      upRes.on('error', () => {
-        if (!res.writableEnded) res.end();
+      await new Promise<void>((resolve) => {
+        upRes.on('data', (c: Buffer) => this.recordBytes(c.length, 'quark-hls'));
+        upRes.on('end', resolve);
+        upRes.on('error', () => {
+          if (!res.writableEnded) res.end();
+          resolve();
+        });
+        req.on('close', resolve);
+        res.on('close', resolve);
+        upRes.pipe(res);
       });
-      upRes.pipe(res);
     } catch {
       if (!res.headersSent) {
         res.writeHead(502);
