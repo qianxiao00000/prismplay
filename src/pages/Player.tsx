@@ -1778,7 +1778,7 @@ export const Player: React.FC = () => {
     const timer = window.setInterval(() => {
       const video = artRef.current?.video;
       if (video && !video.paused && video.currentTime > 1) {
-        saveProgressNow(video.currentTime, video.duration);
+        saveProgressNow();
       }
     }, 5000);
     return () => window.clearInterval(timer);

@@ -1,4 +1,90 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { sites, type DirectoryResult } from '../../electron/shared/sites';
+import { SubscriptionShelf } from '@/components/Subscriptions';
+
+function VidHubShelf({ query }: { query: string }) {
+  const [titles, setTitles] = useState<Array<{id:string; title:string; poster:string; category:string}>>([]);
+  const [category, setCategory] = useState('');
+  const [message, setMessage] = useState('正在读取 VidHub 首页…');
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    let active = true;
+    window.prismApi!.app.vidHubTitles().then(rows => {
+      if (active) { setTitles(rows); setMessage(''); }
+    }).catch(() => { if (active) setMessage('首页片单暂不可用，可尝试站内搜索'); });
+    return () => { active = false; };
+  }, []);
+  const matches = titles.filter(row => (!category || category === row.category) && row.title.toLowerCase().includes(query.toLowerCase()));
+  const open = async (target: string) => {
+    setMessage('');
+    if (!await window.prismApi!.app.openSite(target).catch(() => false)) setMessage('VidHub 页面加载失败');
+  };
+  return <section className="mx-auto mb-4 max-w-6xl rounded-xl bg-white/[0.04] p-4 text-xs text-zinc-300">
+    <div className="flex flex-wrap items-center gap-3">
+      <strong className="text-white">VidHub 首页片单 · {matches.length}</strong>
+      <select aria-label="影片分类" className="bg-zinc-800 rounded-lg p-1" value={category} onChange={e => setCategory(e.target.value)}>
+        <option value="">全部分类</option>
+        {[...new Set(titles.map(t => t.category))].map(c => <option key={c}>{c}</option>)}
+      </select>
+      {matches.length > 8 && <button onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开全部'}</button>}
+      {query && <button className="text-sky-300" onClick={() => void open('vidhub-search:' + query)}>在 VidHub 搜全站 ↗</button>}
+      <span role="status">{message || (!matches.length ? '首页没有匹配影片' : '点击片名查看站点详情')}</span>
+    </div>
+    <div className="mt-2 grid max-h-64 grid-cols-2 gap-2 overflow-auto md:grid-cols-4">
+      {matches.slice(0, expanded ? matches.length : 8).map(({ id, title, poster }) =>
+        <button key={id} title={title} className="truncate rounded-lg bg-white/5 p-2 text-left hover:bg-sky-500/20"
+          onClick={() => void open('vidhub:' + id)}>
+          {poster && <img src={poster} loading="lazy" referrerPolicy="no-referrer" alt="" className="inline-block mr-2 h-14 w-10 rounded object-cover" onError={e => e.currentTarget.hidden = true} />}
+          {title}</button>)}
+    </div>
+  </section>;
+}
+
+function Directory({ query }: { query: string }) {
+  const [data, setData] = useState<DirectoryResult>();
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [error, setError] = useState('');
+  const load = async (refresh: boolean) => {
+    if (busy || !window.prismApi?.app.directory) return;
+    setBusy(true);
+    setError('');
+    try { setData(await window.prismApi.app.directory(refresh)); }
+    catch { setError('目录读取失败，请重试'); }
+    finally { setBusy(false); }
+  };
+  const items = data?.entries.filter(x =>
+    [x.title, x.url, ...x.providers].join(' ').toLowerCase().includes(filter.toLowerCase().trim())
+  ) || [];
+  return <details className="mx-auto mb-5 max-w-6xl rounded-xl border border-white/10 p-4 text-xs text-zinc-300"
+    onToggle={e => { if (e.currentTarget.open && !data) void load(false); }}>
+    <summary className="cursor-pointer">影视站点目录 · 下次一定 + 硬核指南 {data && ' · ' + data.entries.length + ' 个入口'}</summary>
+    <div className="my-3 flex flex-wrap items-center gap-3">
+      <input className="rounded-lg bg-white/10 px-3 py-2" placeholder="筛选站名、域名或来源" value={filter} onChange={e => setFilter(e.target.value)} />
+      <button disabled={busy} onClick={() => void load(true)}>{busy ? '更新中…' : '刷新目录'}</button>
+      {query && <button onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(query);
+          setError('已复制片名，可在站内搜索框粘贴');
+        } catch { setError('复制失败，请手动复制片名'); }
+      }}>复制片名「{query}」</button>}
+      <span className="text-zinc-400">第三方网站，点击后在独立窗口打开</span>
+    </div>
+    <p role="status" className="text-amber-300">{error || data?.errors.join(' · ')}</p>
+    {data && !items.length && <p>没有匹配的站点</p>}
+    <div className="grid max-h-72 grid-cols-2 gap-2 overflow-auto lg:grid-cols-4">
+      {items.map(x => <button key={x.url} title={x.url} className="rounded-lg bg-white/5 p-3 text-left hover:bg-sky-500/20"
+        onClick={async () => {
+          setError('');
+          if (!await window.prismApi!.app.openSite(x.url).catch(() => false)) setError(x.title + ' 加载失败');
+        }}>
+        <span className="block truncate text-white">{x.title}</span>
+        <span className="block truncate text-zinc-400">{new URL(x.url).hostname}</span>
+        <span className="text-sky-300">{x.providers.join(' / ')}</span>
+      </button>)}
+    </div>
+  </details>;
+}
 import { useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -167,18 +253,22 @@ export const Search: React.FC = () => {
   const query = (urlQuery || input).trim();
 
   // 触发全盘搜（quanpan.xyz）
+  const requestNo = useRef(0);
   const runOnlineSearch = useCallback(
     async (kw: string, refresh = false, videoOnlyOverride?: boolean) => {
       const trimmed = kw.trim();
       if (!trimmed || !window.prismApi) return;
+      const ticket = ++requestNo.current;
       setOnlineSearching(true);
+      setOnlineResult(null);
       try {
         const res = await window.prismApi.resources.searchOnline(trimmed, {
           videoOnly: videoOnlyOverride ?? onlineVideoOnly,
           refresh,
         });
-        setOnlineResult(res);
+        if (ticket === requestNo.current) setOnlineResult(res);
       } catch (err) {
+        if (ticket !== requestNo.current) return;
         setOnlineResult({
           ok: false,
           keyword: trimmed,
@@ -188,7 +278,7 @@ export const Search: React.FC = () => {
           message: err instanceof Error ? err.message : '全盘搜索请求失败',
         });
       } finally {
-        setOnlineSearching(false);
+        if (ticket === requestNo.current) setOnlineSearching(false);
       }
     },
     [onlineVideoOnly]
@@ -197,7 +287,12 @@ export const Search: React.FC = () => {
   // URL ?q= 变化时自动并行发起全盘搜
   const lastAutoOnlineKwRef = useRef('');
   useEffect(() => {
-    if (urlQuery && urlQuery !== lastAutoOnlineKwRef.current) {
+    if (!urlQuery) {
+      requestNo.current++;
+      setOnlineSearching(false);
+      setOnlineResult(null);
+      lastAutoOnlineKwRef.current = '';
+    } else if (urlQuery !== lastAutoOnlineKwRef.current) {
       lastAutoOnlineKwRef.current = urlQuery;
       void runOnlineSearch(urlQuery, false);
     }
@@ -208,9 +303,8 @@ export const Search: React.FC = () => {
     setInput(target);
     if (target) {
       setSearchParams({ q: target });
+      if (target === urlQuery) void runOnlineSearch(target, false);
       await addSearchHistory(target);
-      lastAutoOnlineKwRef.current = target;
-      void runOnlineSearch(target, false);
     } else {
       setSearchParams({});
       setOnlineResult(null);
@@ -425,6 +519,24 @@ export const Search: React.FC = () => {
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span>站点浏览</span>
+            {sites.map(([host, label]) => {
+              return (
+                <button key={host} type="button"
+                  className="rounded-lg bg-white/5 px-2.5 py-1.5 text-zinc-200 hover:bg-sky-500/20"
+                  title={host === 'libvio.host' ? '查看 LIBVIO 地址发布页' : host === 'vidhub.tv' ? '打开 vidhub2.top' : '打开 ' + host}
+                  onClick={async () => {
+                    if (!window.prismApi?.app.openSite) return showToast('请在新版桌面端打开站点', 'warning');
+                    const ok = await window.prismApi.app.openSite(host).catch(() => false);
+                    if (!ok) showToast(host + ' 无法加载，请稍后重试或核对网址', 'warning');
+                  }}>
+                  {host === 'libvio.host' ? 'LIBVIO 地址页' : label} ↗
+                </button>
+              );
+            })}
+          </div>
+
           {/* 粘贴分享链接直存栏 */}
           {showPasteBox && (
             <div className="p-3 rounded-2xl bg-violet-500/10 border border-violet-400/30 flex flex-wrap items-center gap-2">
@@ -549,6 +661,9 @@ export const Search: React.FC = () => {
 
       {/* 结果滚动区 */}
       <div className="flex-1 overflow-y-auto px-7 py-5">
+        {activeTab === 'all' && <SubscriptionShelf key={urlQuery} query={urlQuery} />}
+        {activeTab === 'all' && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
+        {window.prismApi?.app.directory && <Directory query={query} />}
         {!query ? (
           <div className="max-w-3xl mx-auto py-16 text-center space-y-4">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-sky-500/15 text-sky-400 flex items-center justify-center">

@@ -7,13 +7,14 @@ import { PlaybackSettingsTab } from '@/components/settings/PlaybackSettingsTab';
 import { NetworkSettingsTab } from '@/components/settings/NetworkSettingsTab';
 import { SystemSettingsTab } from '@/components/settings/SystemSettingsTab';
 
-type SettingsTab = 'cloud' | 'playback' | 'network' | 'system';
+import { SubscriptionSettings } from '@/components/Subscriptions';
+type SettingsTab = 'feeds' | 'cloud' | 'playback' | 'network' | 'system';
 
 export const Settings: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') as SettingsTab) || 'cloud';
   const [tab, setTab] = useState<SettingsTab>(
-    ['cloud', 'playback', 'network', 'system'].includes(initialTab) ? initialTab : 'cloud'
+    ['feeds', 'cloud', 'playback', 'network', 'system'].includes(initialTab) ? initialTab : 'cloud'
   );
 
   const { appVersion, sources, settings, updateState, alistStatus, refreshAlistStatus } = useApp();
@@ -46,6 +47,7 @@ export const Settings: React.FC = () => {
             {(
               [
                 { id: 'cloud', label: '云盘与媒体库', icon: Cloud },
+                { id: 'feeds', label: '片源管理', icon: Globe },
                 { id: 'playback', label: '播放与桌面', icon: Sliders },
                 { id: 'network', label: '网络与 TMDB', icon: Globe },
                 { id: 'system', label: '系统与更新', icon: Info },
@@ -160,6 +162,7 @@ export const Settings: React.FC = () => {
         </div>
 
         {tab === 'cloud' && <CloudSettingsTab />}
+        {tab === 'feeds' && <SubscriptionSettings />}
         {tab === 'playback' && <PlaybackSettingsTab />}
         {tab === 'network' && <NetworkSettingsTab />}
         {tab === 'system' && <SystemSettingsTab />}

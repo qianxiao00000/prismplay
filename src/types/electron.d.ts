@@ -54,6 +54,9 @@ export interface PrismApi {
   };
   app: {
     getVersion: () => Promise<string>;
+    openSite: (target: string) => Promise<boolean>;
+    vidHubTitles: () => Promise<Array<{ id: string; title: string; poster:string; category:string }>>;
+    directory: (refresh: boolean) => Promise<import('../../electron/shared/sites').DirectoryResult>;
     getDataDir: () => Promise<string>;
   };
   store: {
@@ -85,6 +88,7 @@ export interface PrismApi {
     }>;
   };
   sources: {
+    feeds: (q: string, id?: string) => Promise<import('../../electron/services/subscriptions').SubscriptionResult[]>;
     test: (
       source: SourceConfig
     ) => Promise<{ ok: boolean; latencyMs: number; count: number; message: string }>;

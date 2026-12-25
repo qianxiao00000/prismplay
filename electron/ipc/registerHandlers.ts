@@ -1,4 +1,7 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, session } from 'electron';
+import { sites } from '../shared/sites';
+import { knownSite, loadDirectory } from '../services/siteDirectory';
+import { vidHubTitles, vidHubUrl } from '../services/vidhub';
 import {
   AppSettings,
   FavoriteItem,
@@ -8,6 +11,7 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
+import { readFeed } from '../services/subscriptions';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import { tencentSheetService } from '../services/tencentSheetService';
 import { cloudTransferService } from '../services/cloudTransferService';
@@ -123,6 +127,78 @@ export function registerIpcHandlers(controls: MainWindowControls) {
 
   // ---- 应用信息 ----
   ipcMain.handle('app:getVersion', () => app.getVersion());
+  const siteWindows = new Map<string, BrowserWindow>();
+  ipcMain.handle('app:vidHubTitles', event => {
+    if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
+    return vidHubTitles();
+  });
+  ipcMain.handle('app:directory', (event, refresh) => {
+    if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
+    return loadDirectory(refresh === true);
+  });
+  ipcMain.handle('app:openSite', async (event, target: string) => {
+    const parent = controls.getWindow();
+    if (!parent || event.sender !== parent.webContents) return false;
+    if (typeof target !== 'string') return false;
+    const home = target === 'libvio.host' ? 'https://www.libvio.app/all.html'
+      : vidHubUrl(target) || (sites.some(([h]) => h === target) ? 'https://' + target + '/' : knownSite(target) ? target : '');
+    if (!home) return false;
+    const host = new URL(home).host;
+    let win = siteWindows.get(host);
+    if (win && !win.isDestroyed()) {
+      win.show();
+      if (win.webContents.getURL() === home) return true;
+    } else {
+      const isolated = session.fromPartition('site-' + host);
+      isolated.setPermissionRequestHandler((_wc, _permission, reply) => reply(false));
+      isolated.setPermissionCheckHandler(() => false);
+      const blockDownload = (e: Electron.Event) => e.preventDefault();
+      isolated.on('will-download', blockDownload);
+      const view = new BrowserWindow({
+        parent, width: 1120, height: 780, backgroundColor: '#101117',
+        webPreferences: { session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false }
+      });
+      win = view;
+      siteWindows.set(host, view);
+      view.once('closed', () => {
+        isolated.off('will-download', blockDownload);
+        siteWindows.delete(host);
+      });
+      const wc = view.webContents;
+      const https = (url: string) => url.startsWith('https://');
+      wc.on('will-navigate', (e, url) => { if (!https(url)) e.preventDefault(); });
+      wc.on('will-redirect', (e, url) => { if (!https(url)) e.preventDefault(); });
+      const visit = (url: string) => void view.loadURL(url).catch(() => {});
+      wc.setWindowOpenHandler(({ url }) => {
+        if (https(url) && (new URL(url).origin === new URL(wc.getURL()).origin ||
+          (new URL(wc.getURL()).hostname === 'www.libvio.app' && /^www\.libvio(hd)?\.[a-z]+$/.test(new URL(url).host)))) visit(url);
+        return { action: 'deny' };
+      });
+      view.setMenu(Menu.buildFromTemplate([
+        { label: '后退', accelerator: 'Alt+Left', click: () => wc.goBack() },
+        { label: '首页', click: () => visit(host === 'vidhub2.top' ? vidHubUrl('vidhub.tv') : home) },
+        { label: '刷新', role: 'reload' },
+        { label: '复制网址', click: () => clipboard.writeText(wc.getURL()) }
+      ]));
+      wc.on('did-navigate', (_event, url) => view.setTitle(new URL(url).host));
+      view.on('page-title-updated', e => e.preventDefault());
+    }
+    let failed = false;
+    const check = (_event: Electron.Event, _url: string, status: number) => { failed = status >= 400; };
+    const contents = win.webContents;
+    contents.on('did-navigate', check);
+    try {
+      await win.loadURL(home);
+      if (failed && !win.isDestroyed()) win.close();
+      return !failed;
+    } catch (err) {
+      if ((err as { code?: string }).code === 'ERR_ABORTED') return true;
+      if (!win.isDestroyed()) win.close();
+      return false;
+    } finally {
+      contents.off('did-navigate', check);
+    }
+  });
   ipcMain.handle('app:getDataDir', () => storeService.getDataDir());
 
   // ---- 存储（electron-store）----
@@ -239,6 +315,12 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
 
   // ---- 数据源测通、预加载与测速（主进程执行）----
+  ipcMain.handle('sources:feeds', (event, query: string, id?: string) => {
+    if (event.sender !== controls.getWindow()?.webContents) throw Error('无效窗口');
+    const feeds = storeService.getAll().sources.filter(s =>
+      (s.type === 'm3u' || s.type === 'json_api') && (id ? s.id === id : s.enabled));
+    return Promise.all(feeds.map(s => readFeed(s, query.trim().slice(0, 150))));
+  });
   ipcMain.handle('sources:test', async (_e, source: SourceConfig) => {
     return sourceManager.testSource(source);
   });

@@ -34,6 +34,19 @@ export const EmptyOnboarding: React.FC = () => {
         </div>
       </div>
 
+      <button
+        type="button"
+        onClick={() => playLocalOrUrl('https://media.w3.org/2010/05/bunny/movie.mp4', '大雄兔 Big Buck Bunny')}
+        className="relative mt-6 flex w-full items-center gap-3 rounded-2xl border border-sky-400/25 bg-sky-500/10 p-4 text-left hover:bg-sky-500/20"
+      >
+        <Film className="h-5 w-5 shrink-0 text-sky-300" />
+        <span className="flex-1">
+          <span className="block text-sm font-medium text-white">大雄兔 · Big Buck Bunny</span>
+          <span className="block mt-1 text-xs text-zinc-400">开放动画短片 · © Blender Foundation · CC BY 3.0 · W3C 片源</span>
+        </span>
+        <span className="text-sm text-sky-300">直接播放</span>
+      </button>
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-7 relative">
         <button
           onClick={() => navigate('/settings?tab=cloud')}

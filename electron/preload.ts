@@ -47,6 +47,9 @@ const prismApi = {
   // 应用信息
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion') as Promise<string>,
+    openSite: (target: string) => ipcRenderer.invoke('app:openSite', target),
+    vidHubTitles: () => ipcRenderer.invoke('app:vidHubTitles'),
+    directory: (refresh: boolean) => ipcRenderer.invoke('app:directory', refresh),
     getDataDir: () => ipcRenderer.invoke('app:getDataDir') as Promise<string>,
   },
 
@@ -78,6 +81,7 @@ const prismApi = {
 
   // 数据源测通与分片预加载
   sources: {
+    feeds: (q: string, id?: string) => ipcRenderer.invoke('sources:feeds', q, id),
     test: (source: unknown) => ipcRenderer.invoke('sources:test', source),
     preloadSegment: (url: string) => ipcRenderer.invoke('sources:preloadSegment', url),
   },
