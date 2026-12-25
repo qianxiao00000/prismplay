@@ -1,0 +1,10 @@
+const fs=require('node:fs'), {execFileSync}=require('node:child_process');
+const file='release/vendor.7z';
+const url='https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z';
+fs.mkdirSync('release',{recursive:true});
+if(!fs.existsSync(file))execFileSync('curl.exe',['-fSL','--retry','2','-o',file,url],{stdio:'inherit'});
+const hash=require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+if(hash!=='f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a')throw Error('Invalid release/vendor.7z');
+execFileSync(require('7zip-bin').path7za,['x',file,'-orelease/player','-y']);
+if(!fs.existsSync('release/player/mpv.exe'))throw Error('MPV missing');
+fs.writeFileSync('release/player/Source.txt','MPV Windows build and sources\n'+url+'\nhttps://github.com/shinchiro/mpv-winbuild-cmake\nhttps://github.com/mpv-player/mpv\n');

@@ -11,6 +11,8 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
+import { playCinema, closeCinema } from '../services/cinema';
+import { net } from 'electron';
 import { readFeed } from '../services/subscriptions';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import { tencentSheetService } from '../services/tencentSheetService';
@@ -126,11 +128,37 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
 
   // ---- 应用信息 ----
+  ipcMain.handle('cinema:play', (event, url:string, title:string, start:number) => {
+    const parent = controls.getWindow();
+    if (!parent || parent.webContents !== event.sender) throw Error('无效窗口');
+    return playCinema(parent, url, title, start, storeService.getSettings());
+  });
+  ipcMain.handle('cinema:close', event => {
+    if (controls.getWindow()?.webContents === event.sender) closeCinema();
+  });
+  ipcMain.handle('app:diagnose', async event => {
+    if (event.sender !== controls.getWindow()?.webContents) throw Error('无效窗口');
+    return Promise.all([
+      ['PanSou 搜索','https://so.252035.xyz/api/search?kw=Demo&res=merge'],
+      ['QuanPan 首页','https://quanpan.xyz/'],
+      ['VidHub 首页','https://vidhub2.top/']
+    ].map(async ([name,url])=>{
+      const start=Date.now();
+      const route=await session.defaultSession.resolveProxy(url);
+      try {
+        const res=await net.fetch(url,{signal:AbortSignal.timeout(7000)});
+        const code=res.status;
+        const valid=name.startsWith('PanSou') && res.ok ? !!(await res.json() as {data?:unknown}).data : res.ok;
+        if(!res.bodyUsed)await res.body?.cancel();
+        return {name,route,ms:Date.now()-start,status:code===429?'限流 429':code===403?'拒绝访问 403':valid?'可访问':code===200?'响应格式异常':'HTTP '+code};
+      }catch{return {name,route,ms:Date.now()-start,status:'连接失败或超时'}}
+    }));
+  });
   ipcMain.handle('app:getVersion', () => app.getVersion());
   const siteWindows = new Map<string, BrowserWindow>();
   ipcMain.handle('app:vidHubTitles', event => {
     if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
-    return vidHubTitles();
+    return vidHubTitles((url, opts) => net.fetch(String(url), opts));
   });
   ipcMain.handle('app:directory', (event, refresh) => {
     if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
@@ -319,7 +347,7 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     if (event.sender !== controls.getWindow()?.webContents) throw Error('无效窗口');
     const feeds = storeService.getAll().sources.filter(s =>
       (s.type === 'm3u' || s.type === 'json_api') && (id ? s.id === id : s.enabled));
-    return Promise.all(feeds.map(s => readFeed(s, query.trim().slice(0, 150))));
+    return Promise.all(feeds.map(s => readFeed(s, query.trim().slice(0, 150), (url, opts) => net.fetch(String(url), opts))));
   });
   ipcMain.handle('sources:test', async (_e, source: SourceConfig) => {
     return sourceManager.testSource(source);

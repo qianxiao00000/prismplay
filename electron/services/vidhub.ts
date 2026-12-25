@@ -31,9 +31,9 @@ export function parseVidHub(html: string) {
 let cache: ReturnType<typeof parseVidHub> = [];
 let expires = 0;
 let pending: Promise<typeof cache> | undefined;
-export function vidHubTitles() {
+export function vidHubTitles(request: typeof fetch = fetch) {
   if (Date.now() < expires) return Promise.resolve(cache);
-  return pending ??= fetch(origin, { signal: AbortSignal.timeout(10000), redirect: 'error' })
+  return pending ??= request(origin, { signal: AbortSignal.timeout(10000), redirect: 'error' })
     .then(async response => {
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const titles = parseVidHub(await response.text());

@@ -67,7 +67,7 @@ export function parseFeed(source: SourceConfig, text: string, base: string, quer
   return films;
 }
 
-export async function readFeed(source: SourceConfig, query: string): Promise<SubscriptionResult> {
+export async function readFeed(source: SourceConfig, query: string, request: typeof fetch = fetch): Promise<SubscriptionResult> {
   const start = Date.now();
   try {
     const url = new URL(http(source.url));
@@ -75,7 +75,7 @@ export async function readFeed(source: SourceConfig, query: string): Promise<Sub
       url.searchParams.set('ac', 'detail');
       if (query) url.searchParams.set('wd', query);
     }
-    const response = await fetch(url, { signal: AbortSignal.timeout(10000), headers: source.headers });
+    const response = await request(url, { signal: AbortSignal.timeout(10000), headers: source.headers });
     if (!response.ok || !response.body) throw Error('HTTP ' + response.status);
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];

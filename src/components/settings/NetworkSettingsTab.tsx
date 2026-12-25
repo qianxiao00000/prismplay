@@ -7,6 +7,8 @@ export const NetworkSettingsTab: React.FC = () => {
   const { settings, updateSettings, showToast } = useApp();
   const [detectedProxies, setDetectedProxies] = useState<DetectedProxyItem[]>([]);
   const [detectingProxy, setDetectingProxy] = useState(false);
+  const [checks,setChecks]=useState<Array<{name:string;route:string;ms:number;status:string}>>([]);
+  const [testing,setTesting]=useState(false);
   const [testingTmdb, setTestingTmdb] = useState(false);
   const [tmdbTestResult, setTmdbTestResult] = useState<{ ok: boolean; message: string } | null>(
     null
@@ -43,7 +45,20 @@ export const NetworkSettingsTab: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* 本机网络代理 + GitHub 加速 */}
+      <section className="border-b border-white/10 pb-4">
+        <button className="rounded-lg px-4 py-2 bg-sky-500 text-sm text-white" disabled={testing} onClick={async()=>{
+          setTesting(true);
+          try {setChecks(await window.prismApi!.app.diagnose())}catch{showToast('诊断失败','warning')}finally{setTesting(false)}
+        }}>{testing?'检测中…':'检测搜索网络'}</button>
+        {checks.map(row=><div key={row.name} className="grid grid-cols-4 py-2 gap-3 text-xs text-zinc-300">
+          <span>{row.name}</span><span>{row.status}</span><span>{row.ms} ms</span><span>{row.route}</span>
+        </div>)}
+      </section>
+      <div className="flex flex-wrap items-center gap-3 text-sm text-zinc-300">
+        <button className="bg-sky-500/15 rounded-lg px-3 py-2" onClick={()=>void updateSettings({proxyUrl:''})}>跟随系统</button>
+        <button className="bg-white/10 rounded-lg px-3 py-2" onClick={()=>void updateSettings({proxyUrl:'direct'})}>直连</button>
+        <span>配置 · {settings.proxyUrl==='direct'?'直连':settings.proxyUrl?'手动代理（本机端口离线时跟随系统）':'跟随系统'}</span>
+      </div>
       <section className="rounded-2xl cinema-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -113,6 +128,11 @@ export const NetworkSettingsTab: React.FC = () => {
       </section>
 
       {/* TMDB 配置 */}
+      <div className="flex flex-wrap items-center gap-3 text-sm text-zinc-300">
+        <button className="bg-sky-500/15 rounded-lg px-3 py-2" onClick={()=>void updateSettings({proxyUrl:''})}>跟随系统</button>
+        <button className="bg-white/10 rounded-lg px-3 py-2" onClick={()=>void updateSettings({proxyUrl:'direct'})}>直连</button>
+        <span>配置 · {settings.proxyUrl==='direct'?'直连':settings.proxyUrl?'手动代理（本机端口离线时跟随系统）':'跟随系统'}</span>
+      </div>
       <section className="rounded-2xl cinema-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">

@@ -214,7 +214,14 @@ export interface AppSettings {
   autoCheckUpdate: boolean;
   defaultPlaybackRate: number;
   autoSkipIntroOutro: boolean;
-  quarkPreferFastStream?: boolean;
+  quarkStartMode?: 'original' | 'fast';
+  cinemaEngine?: 'auto' | 'native' | 'web';
+  cinemaMotion?: 'off' | 'display' | 'motion';
+  cinemaAudio?: 'normal' | 'night' | 'voice';
+  cinemaBuffer?: number;
+  cinemaSharpen?: boolean;
+  cinemaSdr?: boolean;
+  cinemaDeband?: boolean;
   ambientGlowEnabled?: boolean;
   localMediaDirs?: string[];
   sheetBookmarks: SheetBookmark[];
@@ -381,6 +388,7 @@ export interface MediaChapter {
 }
 
 export interface MediaProbeResult {
+  dynamicRange?: 'Dolby Vision' | 'HDR10/PQ' | 'HLG';
   available: boolean;
   durationSec: number;
   videoCodec: string;

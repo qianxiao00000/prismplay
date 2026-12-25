@@ -26,6 +26,7 @@ export interface MediaProbeResult {
   available: boolean;
   durationSec: number;
   videoCodec: string;
+  dynamicRange?: 'Dolby Vision' | 'HDR10/PQ' | 'HLG';
   needsAudioTranscode: boolean;
   audioTracks: ProbedAudioTrack[];
   subtitleTracks: ProbedSubtitleTrack[];
@@ -195,6 +196,8 @@ function parseFfmpegProbeOutput(stderr: string): MediaProbeResult {
     available: true,
     durationSec,
     videoCodec,
+    dynamicRange: /DOVI configuration|dvhe|dvh1|dolby vision/i.test(stderr) ? 'Dolby Vision'
+      : /smpte2084/i.test(stderr) ? 'HDR10/PQ' : /arib-std-b67/i.test(stderr) ? 'HLG' : undefined,
     needsAudioTranscode,
     audioTracks,
     subtitleTracks,

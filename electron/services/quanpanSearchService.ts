@@ -243,12 +243,12 @@ class QuanpanSearchService {
       const res = await httpsJson(primaryUrl, {
         method: 'GET',
         origin: PRIMARY_PANSOU_ORIGIN,
-        timeoutMs: 16000,
+        timeoutMs: 6500,
       });
       if (res.status >= 200 && res.status < 300 && res.body.trim().startsWith('{')) {
         return { ok: true, body: res.body };
       }
-      errors.push(`主节点 HTTP ${res.status}`);
+      errors.push(res.status === 429 ? "主节点限流（429）" : `主节点 HTTP ${res.status}`);
     } catch (err) {
       errors.push(`主节点异常：${err instanceof Error ? err.message : '网络错误'}`);
     }
@@ -306,7 +306,27 @@ class QuanpanSearchService {
     };
   }
 
-  async search(
+  private recent = new Map<string,{at:number; value:OnlinePanSearchResult}>();
+  private running = new Map<string,Promise<OnlinePanSearchResult>>();
+
+  async search(keyword:string, options?:{providers?:string[];videoOnly?:boolean;refresh?:boolean}){
+    const key=JSON.stringify([keyword.trim(),options?.providers,options?.videoOnly!==false]);
+    const hit=this.recent.get(key);
+    if(!options?.refresh && hit && Date.now()-hit.at<120000)return hit.value;
+    const pending=this.running.get(key);
+    if(pending)return pending;
+    const task=this.fetchResults(keyword,options).then(value=>{
+      if(value.ok){
+        if(this.recent.size>=20)this.recent.delete(this.recent.keys().next().value!);
+        this.recent.set(key,{at:Date.now(),value});
+      }
+      return value;
+    }).finally(()=>this.running.delete(key));
+    this.running.set(key,task);
+    return task;
+  }
+
+  private async fetchResults(
     keyword: string,
     options?: { providers?: string[]; videoOnly?: boolean; refresh?: boolean }
   ): Promise<OnlinePanSearchResult> {

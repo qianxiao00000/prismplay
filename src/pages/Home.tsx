@@ -442,7 +442,7 @@ export const Home: React.FC = () => {
         <div className="pb-12">
           {/* 1. 影院级 Hero 精选大图横幅 */}
           {activeHero && (
-            <section className="relative w-full h-[340px] lg:h-[380px] overflow-hidden select-none">
+            <section className="relative w-full h-[clamp(345px,50vh,530px)] overflow-hidden select-none">
               <img
                 key={activeHero.id}
                 src={activeHero.backdropUrl || activeHero.posterUrl}
@@ -453,10 +453,10 @@ export const Home: React.FC = () => {
               <div className="absolute inset-0 bg-gradient-to-r from-[#0C0D11] via-[#0C0D11]/72 to-transparent" />
               <div className="absolute inset-0 bg-gradient-to-t from-[#0C0D11] via-[#0C0D11]/25 to-transparent" />
 
-              <div className="absolute inset-0 flex flex-col justify-end px-7 pb-8 max-w-2xl">
+              <div className="absolute inset-0 flex flex-col justify-end px-7 lg:px-12 pb-9 max-w-3xl">
                 <div className="flex flex-wrap items-center gap-2 mb-2.5">
                   <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/35 text-[11px] font-medium text-sky-300">
-                    {activeHero.mediaType === 'tv' ? '精选剧集' : '精选电影'}
+                    {activeHero.mediaType === 'tv' ? '我的剧集' : '我的电影'} · 已入库
                   </span>
                   {activeHero.rating && activeHero.rating > 0 ? (
                     <span className="px-2 py-0.5 rounded-md bg-black/55 backdrop-blur-md border border-white/10 text-[11px] font-semibold text-amber-300 flex items-center gap-1 tabular-nums">
@@ -477,7 +477,7 @@ export const Home: React.FC = () => {
                   ))}
                 </div>
 
-                <h1 className="text-2xl lg:text-3xl font-bold text-white tracking-tight drop-shadow-md line-clamp-1">
+                <h1 className="text-3xl lg:text-5xl font-semibold text-white tracking-tight drop-shadow-md line-clamp-2">
                   {activeHero.title}
                 </h1>
 

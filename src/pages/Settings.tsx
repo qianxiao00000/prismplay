@@ -17,6 +17,7 @@ export const Settings: React.FC = () => {
     ['feeds', 'cloud', 'playback', 'network', 'system'].includes(initialTab) ? initialTab : 'cloud'
   );
 
+  useEffect(()=>setTab(initialTab),[initialTab]);
   const { appVersion, sources, settings, updateState, alistStatus, refreshAlistStatus } = useApp();
 
   const webdavSources = sources.filter((s) => s.type === 'webdav');
@@ -33,17 +34,17 @@ export const Settings: React.FC = () => {
 
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6 bg-[#0C0D11]">
-      <div className="max-w-5xl mx-auto space-y-6 pb-10">
+      <div className="max-w-6xl mx-auto grid gap-6 pb-10 lg:grid-cols-[174px_minmax(0,1fr)] items-start">
         {/* 顶部标题 */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-5 lg:sticky lg:top-0">
           <div>
-            <h1 className="text-lg font-semibold text-white tracking-tight">设置与控制中心</h1>
+            <h1 className="text-lg font-semibold text-white tracking-tight">设置</h1>
             <p className="text-xs text-zinc-500 mt-0.5">
-              管理你的个人云盘 Alist、TMDB 海报墙刮削、播放器偏好与自动更新
+              PrismPlay · v{appVersion}
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+          <div className="flex flex-wrap lg:flex-col gap-1.5">
             {(
               [
                 { id: 'cloud', label: '云盘与媒体库', icon: Cloud },
@@ -58,7 +59,7 @@ export const Settings: React.FC = () => {
                 <button
                   key={item.id}
                   onClick={() => switchTab(item.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all ${
+                  className={`px-3 py-3 rounded-lg text-sm font-medium flex items-center gap-3 transition-all ${
                     tab === item.id
                       ? 'bg-sky-500 text-white shadow-sm'
                       : 'text-zinc-400 hover:text-zinc-100'
@@ -72,8 +73,8 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
-        {/* 顶部 4 格系统健康总览卡 */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="min-w-0 space-y-5">
+        {tab === 'system' && (        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             onClick={() => switchTab('cloud')}
             className="p-3.5 rounded-2xl cinema-card hover:border-white/15 text-left transition-colors"
@@ -161,11 +162,13 @@ export const Settings: React.FC = () => {
           </button>
         </div>
 
+        )}
         {tab === 'cloud' && <CloudSettingsTab />}
         {tab === 'feeds' && <SubscriptionSettings />}
         {tab === 'playback' && <PlaybackSettingsTab />}
         {tab === 'network' && <NetworkSettingsTab />}
         {tab === 'system' && <SystemSettingsTab />}
+        </div>
       </div>
     </div>
   );

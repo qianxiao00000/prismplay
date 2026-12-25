@@ -92,7 +92,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdate: true,
   defaultPlaybackRate: 1,
   autoSkipIntroOutro: false,
-  quarkPreferFastStream: true,
+  quarkStartMode: 'original',
   ambientGlowEnabled: true,
   localMediaDirs: [],
   sheetBookmarks: [],
@@ -180,7 +180,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const navigate = useNavigate();
 
   const [ready, setReady] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.5.0');
+  const [appVersion, setAppVersion] = useState('2.2.0');
   const [dataDir, setDataDir] = useState('');
   const [sources, setSources] = useState<SourceConfig[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);

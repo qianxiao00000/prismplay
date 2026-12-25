@@ -55,7 +55,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdate: true,
   defaultPlaybackRate: 1,
   autoSkipIntroOutro: false,
-  quarkPreferFastStream: true,
+  quarkStartMode: 'original',
   ambientGlowEnabled: true,
   localMediaDirs: [],
   sheetBookmarks: [],

@@ -46,6 +46,7 @@ const prismApi = {
 
   // 应用信息
   app: {
+    diagnose: () => ipcRenderer.invoke('app:diagnose'),
     getVersion: () => ipcRenderer.invoke('app:getVersion') as Promise<string>,
     openSite: (target: string) => ipcRenderer.invoke('app:openSite', target),
     vidHubTitles: () => ipcRenderer.invoke('app:vidHubTitles'),
@@ -239,6 +240,10 @@ const prismApi = {
   },
 
   // 外部播放器（PotPlayer / MPV / VLC）
+  cinema: {
+    play: (url:string,title:string,start:number) => ipcRenderer.invoke('cinema:play',url,title,start),
+    close: () => ipcRenderer.invoke('cinema:close')
+  },
   externalPlayer: {
     detect: () => ipcRenderer.invoke('player:detectExternal'),
     pick: () => ipcRenderer.invoke('player:pickExternal') as Promise<string | null>,

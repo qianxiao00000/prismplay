@@ -53,6 +53,7 @@ export interface PrismApi {
     setBlocker: (active: boolean) => Promise<boolean>;
   };
   app: {
+    diagnose: () => Promise<Array<{name:string;route:string;ms:number;status:string}>>;
     getVersion: () => Promise<string>;
     openSite: (target: string) => Promise<boolean>;
     vidHubTitles: () => Promise<Array<{ id: string; title: string; poster:string; category:string }>>;
@@ -186,6 +187,10 @@ export interface PrismApi {
       videoRawUrl: string
     ) => Promise<ExternalSubtitleTrack[]>;
     getProxyStats: () => Promise<ProxyStreamStats>;
+  };
+  cinema: {
+    play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number}>;
+    close: () => Promise<void>;
   };
   externalPlayer: {
     detect: () => Promise<Array<{ name: string; exePath: string }>>;

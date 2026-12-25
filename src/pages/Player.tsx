@@ -488,13 +488,7 @@ export const Player: React.FC = () => {
     [routes, currentEpisode, episodeIndex, routeIndex, showToast]
   );
 
-  useEffect(() => {
-    // 仅在多线路时才测速优选，单线路（如个人云盘 WebDAV）直接跳过，绝不在起播时抢带宽
-    if (routes.length > 1 && !activePlayback?.isLocal) {
-      void runSpeedTests(true);
-    }
-  }, [activePlayback?.mediaKey]);
-
+  // 用户选定的线路保持不变，测速只由手动触发。
   // 切换线路：跨源序号对齐 + 自动继承播放进度
   const handleSelectRoute = useCallback(
     (targetRouteIdx: number) => {
@@ -767,6 +761,16 @@ export const Player: React.FC = () => {
     [seekTranscodeTo, currentTime, ffmpegAudioTracks, flashHud, showToast]
   );
 
+  const [transcript,setTranscript] = useState(false);
+  const [lineFilter,setLineFilter] = useState('');
+  const [nativeOpen,setNativeOpen] = useState(false);
+  const [override,setOverride] = useState<'web'|'native'|null>(null);
+  const [hdrUrl,setHdrUrl]=useState('');
+  const nativeWanted = override ? override === 'native' : settings.cinemaEngine === 'native' ||
+    (settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast' &&
+    (hdrUrl === currentEpisode?.url || /2160|4k|dolby|dovi|\bdv\b|hdr|hevc|h265|h\.265|\.mkv/i.test([activePlayback?.title,currentEpisode?.url,currentEpisode?.specs?.join(' ')].join(' '))));
+  const progressWriter = useRef(saveProgressNow);
+  progressWriter.current = saveProgressNow;
   // 智能解析播放地址：WebDAV / MKV 自动探测音轨与内封字幕，非浏览器音频自动走内置 FFmpeg 无损直通+AAC有声转码
   useEffect(() => {
     const rawUrl = currentEpisode?.url || '';
@@ -796,6 +800,24 @@ export const Player: React.FC = () => {
     let cancelled = false;
 
     const initStream = async () => {
+      if (nativeWanted && window.prismApi?.cinema) {
+        setNativeOpen(true);
+        setResolvedPlayUrl('');
+        try {
+          const target = isWebDav ? await window.prismApi.webdav.getPlayUrl(sourceId,rawUrl) : rawUrl;
+          if (cancelled) return;
+          const result = await window.prismApi.cinema.play(target,activePlayback?.title || 'PrismPlay',resumeTimeRef.current);
+          if(cancelled)return;
+          if(result.ready){
+            progressWriter.current(result.time,result.duration);
+            navigate(-1);
+            return;
+          }
+        } catch { /* retain web playback */ }
+        if(cancelled)return;
+        setNativeOpen(false);
+        showToast('MPV 未能起播，正在使用网页内核','warning');
+      }
       if (isM3u8 || !window.prismApi) {
         setUseTranscode(false);
         setTranscodeStartSec(0);
@@ -812,7 +834,7 @@ export const Player: React.FC = () => {
         /^https?:\/\//i.test(rawUrl) &&
         (combinedQuarkCheck.includes('夸克') || combinedQuarkCheck.includes('quark'));
 
-      if (looksQuark && settings.quarkPreferFastStream !== false) {
+      if (looksQuark && settings.quarkStartMode === 'fast') {
         try {
           setLoadingQuarkFast(true);
           const fastRes = await window.prismApi.cloud.getQuarkFastStream(rawUrl);
@@ -847,6 +869,10 @@ export const Player: React.FC = () => {
       if (cancelled) return;
 
       if (cachedProbe?.available) {
+        if (cachedProbe.dynamicRange && !nativeWanted && !override && settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast') {
+          setHdrUrl(rawUrl);
+          return;
+        }
         if (cachedProbe.durationSec > 0) setProbedDuration(cachedProbe.durationSec);
         setFfmpegAudioTracks(cachedProbe.audioTracks || []);
         setFfmpegSubtitles(cachedProbe.subtitleTracks || []);
@@ -886,10 +912,19 @@ export const Player: React.FC = () => {
 
       try {
         // 未命中缓存时先让主视频流独占带宽出首帧，2.2 秒后再轻量探测并持久化缓存
-        await new Promise((r) => setTimeout(r, 2200));
+        // Give slow first frames priority over a second WebDAV connection.
+        for (let i=0; i<32 && !cancelled; i++) {
+          await new Promise(r=>setTimeout(r,300));
+          if ((artRef.current?.video?.readyState || 0) >= 2) break;
+        }
         if (cancelled) return;
         const probe = await window.prismApi.ffmpeg.probe(sourceId, rawUrl);
         if (cancelled || !probe.available) return;
+        if(probe.dynamicRange && !nativeWanted && !override && settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast'){
+          resumeTimeRef.current=artRef.current?.video?.currentTime || startAt;
+          setHdrUrl(rawUrl);
+          return;
+        }
 
         if (probe.durationSec > 0) setProbedDuration(probe.durationSec);
         setFfmpegAudioTracks(probe.audioTracks || []);
@@ -929,11 +964,13 @@ export const Player: React.FC = () => {
       }
     };
 
-    void initStream();
+    const launch = window.setTimeout(()=>void initStream().catch(()=>{if(!cancelled)showToast('原画加载失败，请检查网络或手动切换线路','warning')}),0);
     return () => {
+      window.clearTimeout(launch);
+      if(nativeWanted) void window.prismApi?.cinema?.close();
       cancelled = true;
     };
-  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, settings.quarkPreferFastStream, sources]);
+  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, settings.quarkStartMode, sources, nativeWanted]);
 
   // 方案 A：切换夸克官方云端极速流畅流 (m3u8) 或切回原盘直连
   const isQuarkSource = useMemo(() => {
@@ -1244,7 +1281,7 @@ export const Player: React.FC = () => {
       const b = pref.hdrBoost ? Math.min(180, Math.round(pref.brightness * 1.06)) : pref.brightness;
       const c = pref.hdrBoost ? Math.min(180, Math.round(pref.contrast * 1.18)) : pref.contrast;
       const s = pref.hdrBoost ? Math.min(200, Math.round(pref.saturate * 1.28)) : pref.saturate;
-      el.style.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)`;
+      el.style.filter = b === 100 && c === 100 && s === 100 ? "none" : `brightness(${b}%) contrast(${c}%) saturate(${s}%)`;
 
       const transforms: string[] = [];
       if (pref.aspectRatio === '21:9') {
@@ -2151,6 +2188,22 @@ export const Player: React.FC = () => {
 
   return (
     <div className="flex-1 flex h-full overflow-hidden bg-black relative">
+      {nativeOpen && <div className="absolute inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-[#0b0d12] text-white">
+        <strong>{activePlayback.title}</strong><span className="text-zinc-400">MPV 原画窗口 · 关闭窗口返回</span>
+        <button className="rounded-lg bg-sky-500/20 px-4 py-2" onClick={()=>{setNativeOpen(false);setOverride('web')}}>切回网页内核</button>
+      </div>}
+      {transcript && <aside className="absolute inset-y-0 right-0 z-[100] w-80 max-w-full bg-zinc-950/95 text-zinc-200 p-4 overflow-y-auto">
+        <div className="sticky top-0 bg-zinc-950 pb-3">
+          <button className="float-right text-sky-300" onClick={()=>setTranscript(false)}>关闭</button>
+          <strong>台词定位</strong>
+          <input className="mt-3 w-full bg-white/10 rounded p-2" placeholder="查找台词" value={lineFilter} onChange={e=>setLineFilter(e.target.value)} />
+        </div>
+        {subtitleCues.filter(c=>c.text.toLowerCase().includes(lineFilter.toLowerCase())).map((cue,i)=>
+          <button key={i} className="block w-full text-left border-b border-white/10 py-3 hover:text-sky-300 text-sm"
+            onClick={()=>{seekToAbsolute(Math.max(0,cue.start+pref.subtitleOffsetSec));setTranscript(false)}}>
+            <small className="block text-sky-300 tabular-nums">{Math.floor(cue.start/60)}:{String(Math.floor(cue.start%60)).padStart(2,'0')}</small>{cue.text}
+          </button>)}
+      </aside>}
       {/* 左侧主播放舞台 */}
       <div
         className={`flex-1 relative bg-black flex flex-col overflow-hidden ${
@@ -2320,6 +2373,13 @@ export const Player: React.FC = () => {
                 <Activity className="w-3.5 h-3.5" />
               </button>
 
+              {!!subtitleCues.length && <button className="text-xs px-2" onClick={()=>setTranscript(true)}>台词</button>}
+              <button className="text-xs text-sky-200 px-2 py-2" title="使用 MPV 原画窗口播放" onClick={()=>{
+                resumeTimeRef.current=currentTime;
+                artRef.current?.video.pause();
+                if(nativeWanted) {setOverride('web');window.setTimeout(()=>setOverride('native'),100);}
+                else setOverride('native');
+              }}>MPV</button>
               <button
                 onClick={() => void handleLaunchExternalPlayer()}
                 title="用外部播放器打开（PotPlayer / MPV / VLC，支持杜比/DTS 音频与 MKV 内封字幕）"

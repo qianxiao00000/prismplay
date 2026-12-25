@@ -64,11 +64,18 @@ export function SubscriptionShelf({ query }: { query: string }) {
     if (!enabled || !window.prismApi) return;
     let active = true;
     setBusy(true);
-    window.prismApi.sources.feeds(query).then(rows => {
-      if (active) setResults(rows);
-    }).catch(() => { if (active) setResults([{name:'订阅', error:'读取失败',ms:0,films:[]}]); })
-      .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
+    setResults([]);
+    const pending = sources.filter(s => s.enabled && s.type !== 'webdav');
+    let left = pending.length;
+    const timer = window.setTimeout(()=>{
+      for (const source of pending) {
+        window.prismApi!.sources.feeds(query,source.id)
+          .then(rows=>{if(active)setResults(prev=>prev.concat(rows))})
+          .catch(()=>{if(active)setResults(prev=>prev.concat({name:source.name,error:'连接失败',films:[],ms:0}))})
+          .finally(()=>{if(active && --left===0)setBusy(false)});
+      }
+    },120);
+    return ()=>{active=false;clearTimeout(timer)};
   }, [enabled, query, sources]);
   const merged = new Map<string, SubscriptionResult['films'][number]>();
   for (const r of [...results].sort((a,b) => a.ms - b.ms)) {

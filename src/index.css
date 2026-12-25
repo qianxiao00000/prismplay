@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+:focus-visible { outline: 2px solid #38bdf8; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  *,*::after,*::before { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+@media (max-height:700px) {
+  aside { overflow-y:auto; }
+  aside .sidebar-label { display:none; }
+}
+
 @layer base {
   html,
   body,

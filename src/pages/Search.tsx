@@ -121,7 +121,7 @@ import {
   splitHighlightParts,
 } from '@/utils/resourceSearch';
 
-type SearchTab = 'all' | 'library' | 'catalog' | 'online';
+type SearchTab = 'sites' | 'all' | 'library' | 'catalog' | 'online';
 
 function extractShareLinkFromText(raw: string): {
   provider: CloudProvider;
@@ -473,7 +473,7 @@ export const Search: React.FC = () => {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleSubmit();
                 }}
-                placeholder="输入片名、演员或年份按回车，一站式检索海报墙 + 8000+免费资源库 + 全网盘…"
+                placeholder="搜索片名、演员或年份，按回车查询订阅与网盘"
                 className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
               {input && (
@@ -519,7 +519,7 @@ export const Search: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          {(!query || activeTab==='sites') && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             <span>站点浏览</span>
             {sites.map(([host, label]) => {
               return (
@@ -535,7 +535,7 @@ export const Search: React.FC = () => {
                 </button>
               );
             })}
-          </div>
+          </div>}
 
           {/* 粘贴分享链接直存栏 */}
           {showPasteBox && (
@@ -582,10 +582,10 @@ export const Search: React.FC = () => {
           {/* 搜索历史 + 分区切换 Tab */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             {query ? (
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+              <div className="flex flex-wrap items-center gap-1 py-1">
                 {(
                   [
-                    { id: 'all', label: `综合 ${totalHits}` },
+                    { id: 'all', label: '综合' }, { id:'sites',label:'网站' },
                     { id: 'library', label: `我的海报墙 ${libraryResults.length}` },
                     { id: 'catalog', label: `免费资源库 ${catalogResults.length}` },
                     {
@@ -662,21 +662,12 @@ export const Search: React.FC = () => {
       {/* 结果滚动区 */}
       <div className="flex-1 overflow-y-auto px-7 py-5">
         {activeTab === 'all' && <SubscriptionShelf key={urlQuery} query={urlQuery} />}
-        {activeTab === 'all' && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
-        {window.prismApi?.app.directory && <Directory query={query} />}
+        {(!query || activeTab === 'sites') && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
+        {(!query || activeTab==='sites') && window.prismApi?.app.directory && <Directory query={query} />}
         {!query ? (
-          <div className="max-w-3xl mx-auto py-16 text-center space-y-4">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-sky-500/15 text-sky-400 flex items-center justify-center">
-              <SearchIcon className="w-7 h-7" />
-            </div>
-            <div className="text-base font-semibold text-zinc-100">全站聚合搜片中心</div>
-            <p className="text-xs text-zinc-400 max-w-lg mx-auto leading-relaxed">
-              一次输入同时检索：你的个人海报墙（共 {libraryItems.length} 部）、已清洗整理好的免费资源库（共{' '}
-              {groupedCatalog.length.toLocaleString()} 部去重影视）以及全网盘实时引擎（quanpan.xyz），找到即可一键导入网盘并自动更新首页。
-            </p>
-          </div>
+          <p className="text-center text-xs text-zinc-400 my-5">本地 {libraryItems.length} 部 · 资源库 {groupedCatalog.length.toLocaleString()} 条 · 网站结果在独立窗口打开</p>
         ) : (
-          <div className="max-w-6xl mx-auto space-y-7 pb-10">
+          <div className="max-w-6xl mx-auto space-y-7 pb-10" hidden={activeTab==='sites'}>
             {/* 区块 1：我的海报墙（已入库，秒播） */}
             {(activeTab === 'all' || activeTab === 'library') &&
               (libraryResults.length > 0 || activeTab === 'library') && (

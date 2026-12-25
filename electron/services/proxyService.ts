@@ -58,7 +58,12 @@ export async function detectLocalProxies(): Promise<DetectedProxyItem[]> {
 export async function applyElectronProxy(rawProxyUrl?: string): Promise<void> {
   const trimmed = (rawProxyUrl || '').trim();
   try {
-    if (!trimmed) {
+    if (trimmed === 'direct') {
+      await session.defaultSession.setProxy({mode:'direct'});
+      return;
+    }
+    const local = trimmed.match(/^(?:https?:\/\/|socks5:\/\/)?127\.0\.0\.1:(\d+)\/?$/i);
+    if (!trimmed || (local && !(await checkLocalPortOpen(Number(local[1]))))) {
       await session.defaultSession.setProxy({ mode: 'system' });
       return;
     }
