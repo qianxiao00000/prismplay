@@ -660,6 +660,19 @@ export const Player: React.FC = () => {
           ? Math.min(probedDurationRef.current - 2, targetSec)
           : targetSec
       );
+      const video=artRef.current?.video;
+      const local=safeSec-transcodeStartRef.current;
+      if(video && useTranscodeRef.current && audioIdx===activeFfmpegAudioIdx && local>=0){
+        for(let i=0;i<video.buffered.length;i++){
+          if(local>=video.buffered.start(i) && local<video.buffered.end(i)){
+            try {
+              video.currentTime=local;
+              setCurrentTime(safeSec);
+              return;
+            } catch { break; }
+          }
+        }
+      }
       setIsBuffering(true);
       setBufferingText(`正在跳转至 ${formatDuration(safeSec)}…`);
       setCurrentTime(safeSec);
@@ -1467,9 +1480,10 @@ export const Player: React.FC = () => {
             let mediaRetryCount = 0;
             const hls = new Hls({
               // 调大缓冲上限 + 快速起播 + 指数退避重试
-              maxBufferLength: 60,
-              maxMaxBufferLength: 120,
-              maxBufferSize: 80 * 1000 * 1000,
+              maxBufferLength: 120,
+              maxMaxBufferLength: 180,
+              backBufferLength: 30,
+              maxBufferSize: 128 * 1024 * 1024,
               startLevel: -1,
               enableWorker: true,
               lowLatencyMode: false,
@@ -1631,7 +1645,13 @@ export const Player: React.FC = () => {
     const onProgress = () => {
       try {
         if (video.buffered && video.buffered.length > 0) {
-          const end = video.buffered.end(video.buffered.length - 1);
+          let end = video.currentTime;
+          for(let i=0;i<video.buffered.length;i++){
+            if(video.buffered.start(i)<=video.currentTime && video.buffered.end(i)>video.currentTime){
+              end=video.buffered.end(i);
+              break;
+            }
+          }
           setBufferedSec(useTranscodeRef.current ? transcodeStartRef.current + end : end);
         }
       } catch {
@@ -2189,7 +2209,7 @@ export const Player: React.FC = () => {
   return (
     <div className="flex-1 flex h-full overflow-hidden bg-black relative">
       {nativeOpen && <div className="absolute inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-[#0b0d12] text-white">
-        <strong>{activePlayback.title}</strong><span className="text-zinc-400">MPV 原画窗口 · 关闭窗口返回</span>
+        <strong>{activePlayback.title}</strong><span className="text-zinc-400">MPV 原画播放 · 方向键快进快退 5 秒 · B 查看预读 · 关闭窗口返回</span>
         <button className="rounded-lg bg-sky-500/20 px-4 py-2" onClick={()=>{setNativeOpen(false);setOverride('web')}}>切回网页内核</button>
       </div>}
       {transcript && <aside className="absolute inset-y-0 right-0 z-[100] w-80 max-w-full bg-zinc-950/95 text-zinc-200 p-4 overflow-y-auto">

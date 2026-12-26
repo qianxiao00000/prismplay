@@ -20,7 +20,7 @@ export const PlaybackSettingsTab: React.FC = () => {
             ['cinemaEngine','播放内核','auto',[['auto','自动 · 4K / HDR / MKV 用 MPV'],['native','MPV 原画窗口'],['web','网页内核']]],
             ['cinemaMotion','MPV 补帧','off',[['off','原始帧率'],['display','GPU 显示同步插值'],['motion','运动估计 48 fps · 低分辨率实验']]],
             ['cinemaAudio','MPV 声音','normal',[['normal','原声'],['voice','对白增强'],['night','夜间压缩']]],
-            ['cinemaBuffer','MPV 预读上限','256',['64','256','512','1024'].map(x=>[x,x+' MiB'])]
+            ['cinemaBuffer','MPV 预读上限','512',['64','256','512','1024'].map(x=>[x,x+' MiB'])]
           ] as const).map(([key,label,fallback,items])=><label key={key} className="grid gap-2 text-zinc-300">{label}
             <select className="rounded-lg bg-zinc-800 p-2" value={settings[key]??fallback}
               onChange={e=>void updateSettings({[key]:key==='cinemaBuffer'?Number(e.target.value):e.target.value})}>
@@ -32,7 +32,7 @@ export const PlaybackSettingsTab: React.FC = () => {
           {([['cinemaSdr','HDR 映射到 SDR'],['cinemaDeband','去色带'],['cinemaSharpen','锐化']] as const).map(([key,label])=>
             <label key={key}><input className="mr-2 accent-sky-400" type="checkbox" checked={!!settings[key]} onChange={e=>void updateSettings({[key]:e.target.checked})}/>{label}</label>)}
         </div>
-        <p className="text-xs leading-6 text-zinc-400">MPV 设置在下次打开影片时生效。4K 建议使用原帧率或显示同步。运动估计使用 CPU，缩放到 640 像素宽，仅适合低帧率 SDR。HDR 映射适合普通 SDR 显示器。</p>
+        <p className="text-xs leading-6 text-zinc-400">MPV 默认向前预读至多 180 秒或 512 MiB，按 B 查看缓存秒数。设置下次播放生效。4K 建议使用原帧率或显示同步。运动估计使用 CPU，缩放到 640 像素宽，仅适合低帧率 SDR。HDR 映射适合普通 SDR 显示器。</p>
         <div className="divide-y divide-white/[0.06]">
           <label className="py-3 flex items-center justify-between cursor-pointer">
             <div>

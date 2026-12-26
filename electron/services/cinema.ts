@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { spawn } from 'child_process';
 import { connect, Socket } from 'net';
 import { randomUUID } from 'crypto';
@@ -7,8 +7,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type { AppSettings } from '../shared/types';
 
-let current: BrowserWindow | undefined;
-export function closeCinema() { current?.close(); }
+let current: (()=>void) | undefined;
+export function closeCinema(){ current?.(); }
 
 export function playCinema(parent:BrowserWindow, url:string, title:string, start:number, settings:AppSettings) {
   const file = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname,'..','..','release'),'player','mpv.exe');
@@ -16,16 +16,15 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
   const input = url.startsWith('file:') ? fileURLToPath(url) : url;
   if (!/^https?:\/\//i.test(input) && !path.isAbsolute(input)) throw Error('不支持的地址');
   closeCinema();
-  const win = new BrowserWindow({width:1120,height:700,minWidth:480,minHeight:300,
-    parent, title, backgroundColor:'#08090c',show:false,webPreferences:{sandbox:true}});
-  current = win;
+  // Let MPV own its swap chain. Chromium can cover a child HWND even when audio plays.
   const pipe = '\\\\.\\pipe\\prism-' + randomUUID();
-  const buffer = [64,256,512,1024].find(x=>x===settings.cinemaBuffer) || 256;
-  const args = ['--no-config','--vo=gpu-next','--gpu-api=d3d11','--osc=yes',
-    '--wid='+win.getNativeWindowHandle().readBigUInt64LE().toString(),
+  const buffer = [64,256,512,1024].find(x=>x===settings.cinemaBuffer) || 512;
+  const args = ['--no-config','--vo=gpu-next,gpu,direct3d','--osc=yes','--geometry=80%x80%',
     '--input-ipc-server='+pipe,'--force-media-title='+title,'--cache=yes',
-    '--demuxer-max-bytes='+buffer+'MiB','--demuxer-readahead-secs=90','--cache-pause-initial=no',
-    '--hwdec='+(settings.hardwareAcceleration && settings.cinemaMotion!=='motion' ? 'auto-safe':'no'),
+    '--demuxer-max-bytes='+buffer+'MiB','--demuxer-readahead-secs=180','--cache-secs=180',
+    '--demuxer-seekable-cache=yes','--demuxer-max-back-bytes='+Math.min(128,buffer/4)+'MiB',
+    '--cache-pause-initial=no','--cache-pause-wait=1','--hr-seek=yes',
+    '--hwdec='+(settings.hardwareAcceleration && settings.cinemaMotion!=='motion' ? 'auto-copy':'no'),
     '--sub-auto=fuzzy','--slang=zh,chi,zho,chs,cht,en','--secondary-sid=no',
     '--tone-mapping=auto','--deband='+(settings.cinemaDeband?'yes':'no')];
   if (settings.cinemaSdr) args.push('--target-trc=bt.1886','--target-prim=bt.709','--target-peak=100');
@@ -40,32 +39,24 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
   const send = (...command:unknown[]) => {
     if (channel?.writable) channel.write(JSON.stringify({command})+'\n');
   };
-  const full = ()=>send('cycle','fullscreen');
-  const action = (label:string,...command:string[])=>({label,click:()=>send(...command)});
-  win.setMenu(Menu.buildFromTemplate([
-    action('播放 / 暂停','cycle','pause'),action('后退 5 秒','seek','-5'),action('前进 5 秒','seek','5'),
-    {label:'字幕',submenu:[action('切换字幕','cycle','sid'),action('第二字幕','cycle','secondary-sid'),
-      action('显示 / 隐藏','cycle','sub-visibility'),action('提前 0.1 秒','add','sub-delay','-0.1'),
-      action('延后 0.1 秒','add','sub-delay','0.1'),action('上一句','sub-seek','-1'),action('下一句','sub-seek','1')]},
-    {label:'音频',submenu:[action('切换音轨','cycle','aid'),action('提前 0.1 秒','add','audio-delay','-0.1'),
-      action('延后 0.1 秒','add','audio-delay','0.1'),action('静音','cycle','mute')]},
-    action('统计','script-binding','stats/display-stats-toggle'),action('截图','screenshot'),
-    {label:'全屏',accelerator:'F11',click:full},{label:'返回',click:()=>win.close()}
-  ]));
-  win.show();
+  // Bind exact seeks so nearby frames can be served from the demuxer's cache.
   return new Promise<{time:number;duration:number;ready:boolean}>(resolve=>{
-    const startup=setTimeout(()=>{ if(!ready)win.close(); },45000);
+    let noVideo: NodeJS.Timeout | undefined;
+    let haveOutput=false, haveFrame=false;
+    const startup=setTimeout(()=>{if(!ready)finish()},45000);
     const finish=()=>{
       if(closed)return;
       closed=true;
       clearTimeout(startup);
+      clearTimeout(noVideo);
+      parent.off('closed',finish);
       channel?.destroy();
       if(child.exitCode===null && !child.killed) child.kill();
-      if(current===win)current=undefined;
-      if(!win.isDestroyed())win.destroy();
+      if(current===finish)current=undefined;
       resolve({time,duration,ready});
     };
-    win.once('closed',finish);
+    current=finish;
+    parent.once('closed',finish);
     child.once('error',finish);
     child.once('exit',finish);
     const attach=()=>{
@@ -74,7 +65,14 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
         channel=socket;
         send('observe_property',1,'time-pos');
         send('observe_property',2,'duration');
-        send('observe_property',3,'fullscreen');
+        send('observe_property',3,'video-out-params');
+        send('observe_property',4,'vo-configured');
+        send('define-section','prism',
+          ['RIGHT seek 5 relative+exact','LEFT seek -5 relative+exact','Shift+RIGHT seek 30 relative+exact',
+           'Shift+LEFT seek -30 relative+exact','F11 cycle fullscreen','ESC quit','TAB script-binding stats/display-stats-toggle',
+           'b show-text "Cache: ${demuxer-cache-duration} s"','Ctrl+j cycle secondary-sid',
+           'Ctrl+LEFT sub-seek -1','Ctrl+RIGHT sub-seek 1'].join('\n'),'force');
+        send('enable-section','prism');
       });
       socket.on('error',()=>{});
       socket.once('close',()=>{if(!closed)setTimeout(attach,250)});
@@ -87,9 +85,14 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
           try{
             const event=JSON.parse(row);
             if(event.event!=='property-change')continue;
-            if(event.name==='fullscreen' && typeof event.data==='boolean')win.setFullScreen(event.data);
+            if(event.name==='video-out-params')haveOutput=Boolean(event.data?.w && event.data?.h);
+            if(event.name==='vo-configured' && event.data===true)haveFrame=true;
+            if(haveFrame && haveOutput)ready=true;
             if(!Number.isFinite(event.data))continue;
-            if(event.name==='time-pos'){time=event.data;ready=true;}
+            if(event.name==='time-pos'){
+              time=event.data;
+              if(!ready && !noVideo)noVideo=setTimeout(()=>{if(!ready)finish()},12000);
+            }
             if(event.name==='duration')duration=event.data;
           }catch{continue;}
         }
