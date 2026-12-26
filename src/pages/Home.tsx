@@ -1,3 +1,5 @@
+import {CollectionWindow} from '@/components/CollectionWindow';
+import {FilmTitle} from '@/components/FilmTitle';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -58,12 +60,23 @@ import { extractAmbientColor as heroColor } from '@/utils/colorExtract';
 import { LayoutGrid, List, Maximize2 } from 'lucide-react';
 
 export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
+  const [saved]=useState(()=>{try{return JSON.parse(sessionStorage.getItem('prism-filters')||'{}')||{}}catch{return {}}});
+  const [zoom,setZoom]=useState(()=>Number(localStorage.getItem('prism-zoom'))||170);
+  const [facet,setFacet]=useState(String(saved.facet||''));
+  const [multi,setMulti]=useState(Boolean(saved.multi||false));
+  const page=React.useRef<HTMLDivElement>(null);
+  const [order,setOrder]=useState<string[]>(()=>{
+    const names=['最新入库','电影','剧集','动漫','为你推荐'];
+    const saved=localStorage.getItem('prism-shelves')?.split('|')||[];
+    return Array.from(new Set([...saved.filter(x=>names.includes(x)),...names]));
+  });
   const [layout,setLayout] = useState(()=>localStorage.getItem('prism-layout') || 'grid');
   const [ambient,setAmbient] = useState('32,65,98');
+  const {settings:appearance}=useApp();
   const [paused,pause] = useState(false);
-  const [definition,setDefinition]=useState('');
-  const [year,setYear]=useState('');
-  const [rated,setRated]=useState(false);
+  const [definition,setDefinition]=useState(String(saved.definition||''));
+  const [year,setYear]=useState(String(saved.year||''));
+  const [rated,setRated]=useState(Boolean(saved.rated||false));
   const navigate = useNavigate();
   const {
     sources,
@@ -77,12 +90,17 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
     showToast,
   } = useApp();
 
-  const [driveFilter, setDriveFilter] = useState<string>('all');
-  const [typeFilter, setTypeFilter] = useState<MediaTypeFilter>('all');
-  const [watchFilter, setWatchFilter] = useState<WatchFilter>('all');
-  const [letterFilter, setLetterFilter] = useState<string>('ALL');
-  const [genreFilter, setGenreFilter] = useState<string>('全部');
-  const [sortMode, setSortMode] = useState<SortMode>('addedAt');
+  const [driveFilter, setDriveFilter] = useState<string>(saved.driveFilter||'all');
+  const [typeFilter, setTypeFilter] = useState<MediaTypeFilter>(saved.typeFilter||'all');
+  const [watchFilter, setWatchFilter] = useState<WatchFilter>(saved.watchFilter||'all');
+  const [letterFilter, setLetterFilter] = useState<string>(saved.letterFilter||'ALL');
+  const [genreFilter, setGenreFilter] = useState<string>(saved.genreFilter||'全部');
+  const [sortMode, setSortMode] = useState<SortMode>(saved.sortMode||'addedAt');
+  useEffect(()=>{
+    if(!library)return;
+    localStorage.setItem('prism-zoom',String(zoom));
+    sessionStorage.setItem('prism-filters',JSON.stringify({definition,year,rated,driveFilter,typeFilter,watchFilter,letterFilter,genreFilter,sortMode,facet,multi}));
+  },[library,zoom,definition,year,rated,driveFilter,typeFilter,watchFilter,letterFilter,genreFilter,sortMode,facet,multi]);
   const [heroIdx, setHeroIdx] = useState(0);
   const [rematchTarget, setRematchTarget] = useState<LibraryItemWithEpisodes | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -139,12 +157,12 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
   }, [heroIdx, heroItems.length]);
 
   useEffect(() => {
-    if (library || paused || heroItems.length <= 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (appearance.reduceMotion || library || paused || heroItems.length <= 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const timer = window.setInterval(() => {
       setHeroIdx((prev) => (prev + 1) % heroItems.length);
     }, 8000);
     return () => window.clearInterval(timer);
-  }, [heroItems.length,library,paused]);
+  }, [heroItems.length,library,paused,appearance.reduceMotion]);
 
   const unmatchedCount = useMemo(
     () => libraryItems.filter((i) => !i.matched || !i.posterUrl).length,
@@ -220,6 +238,8 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
 
   const filteredGroups = useMemo(() => {
     const list = mergedGroups.filter(({ primary, versions }) => {
+      if(multi && versions.length<2)return false;
+      if(facet && !versions.some(v=>[v.collection,v.sourceName,...(v.directors||[]),...(v.cast||[]).map(c=>c.name),...v.episodes.map(ep=>ep.filePath)].some(x=>x?.toLowerCase().includes(facet.toLowerCase()))))return false;
       if(year && String(primary.year)!==year)return false;
       if(rated && (primary.rating||0)<8)return false;
       if(definition && !versions.some(v=>v.specs.some(s=>s.toUpperCase().includes(definition))))return false;
@@ -251,7 +271,7 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
       return (b.primary.addedAt || 0) - (a.primary.addedAt || 0);
     });
   }, [
-    mergedGroups,year,rated,definition,
+    mergedGroups,year,rated,definition,multi,facet,
     driveFilter,
     typeFilter,
     watchFilter,
@@ -261,6 +281,18 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
     watchedIdSet,
   ]);
 
+  const loaded=library && libraryItems.length>0;
+  React.useLayoutEffect(()=>{
+    const root=page.current;
+    if(!root||!loaded)return;
+    const restore=Number(sessionStorage.getItem('prism-scroll'))||0;
+    root.scrollTop=restore;
+    const save=()=>sessionStorage.setItem('prism-scroll',String(root.scrollTop));
+    const wheel=(e:WheelEvent)=>{if(e.ctrlKey){e.preventDefault();setZoom(z=>Math.max(120,Math.min(300,z-Math.sign(e.deltaY)*10)))}};
+    root.addEventListener('scroll',save);root.addEventListener('wheel',wheel,{passive:false});
+    return ()=>{root.removeEventListener('scroll',save);root.removeEventListener('wheel',wheel)};
+  },[loaded]);
+  const preferred=new Set(libraryItems.filter(m=>history.slice(0,15).some(h=>h.mediaKey===m.id)).flatMap(m=>m.genres||[]));
   const filteredLibraryItems = useMemo(
     () => filteredGroups.map((g) => g.primary),
     [filteredGroups]
@@ -450,7 +482,7 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
   };
 
   return (
-    <div className="prism-page flex-1 overflow-y-auto bg-[#0C0D11]">
+    <div ref={page} className="prism-page flex-1 overflow-y-auto bg-[#0C0D11]">
       {isEmptyApp && !library ? (
         <div>
           <EmptyOnboarding />
@@ -498,7 +530,7 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
                 </div>
 
                 <h1 className="text-3xl lg:text-5xl font-semibold text-white tracking-tight drop-shadow-md line-clamp-2">
-                  {activeHero.title}
+                  <FilmTitle title={activeHero.title} url={activeHero.logoUrl}/>
                 </h1>
 
                 {activeHero.overview && (
@@ -563,6 +595,9 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
           <div className="prism-content">
             {library && <header className="collection-head"><div><h1>媒体库</h1><p>{filteredGroups.length} 部作品 · {libraryItems.length} 个版本</p></div>
               <div className="view-choices">
+                <input className="facet" value={facet} aria-label="按文件夹、系列、演员或导演筛选" placeholder="文件夹、系列、演员、导演" onChange={e=>setFacet(e.target.value)}/>
+                {layout!=='list' && <input title="海报尺寸 · Ctrl + 滚轮" aria-label="海报尺寸" type="range" className="w-20 accent-sky-400" min={120} max={300} value={zoom} onChange={e=>setZoom(Number(e.target.value))}/>}
+                <button aria-pressed={multi} onClick={()=>setMulti(!multi)}>多版本</button>
                 <select aria-label="画质" value={definition} onChange={e=>setDefinition(e.target.value)}><option value="">全部画质</option>{['4K','1080P','HDR','DV'].map(v=><option key={v}>{v}</option>)}</select>
                 <select aria-label="年份" value={year} onChange={e=>setYear(e.target.value)}><option value="">全部年份</option>{[...new Set(libraryItems.map(v=>v.year).filter(Boolean))].sort().reverse().map(v=><option key={v}>{v}</option>)}</select>
                 <button aria-pressed={rated} onClick={()=>setRated(!rated)}>★ 8 分以上</button>
@@ -599,11 +634,18 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
             )}
 
             {!library && <>
-              {(['最新入库','电影','剧集','动漫'] as const).map((name,idx)=>{
-                const rows=mergedGroups.filter(({primary:m})=>idx===0 || (idx===3 ? m.genres?.some(g=>/动画|动漫/.test(g)) : m.mediaType===(idx===1?'movie':'tv')))
+              {order.map(name=>{
+                const idx=['最新入库','电影','剧集','动漫','为你推荐'].indexOf(name);
+                const rows=mergedGroups.filter(({primary:m})=>idx===4 ? (!history.some(h=>h.mediaKey===m.id) && m.genres?.some(g=>preferred.has(g))) : idx===0 || (idx===3 ? m.genres?.some(g=>/动画|动漫/.test(g)) : m.mediaType===(idx===1?'movie':'tv')))
                   .sort(({primary:a},{primary:b})=>idx===0?b.addedAt-a.addedAt:(b.rating||0)-(a.rating||0)).slice(0,16);
                 if(!rows.length || (idx>0 && mergedGroups.length<6))return null;
-                return <section key={name}><div className="shelf-top"><h2>{name}</h2>
+                return <section key={name} onDragOver={e=>e.preventDefault()} onDrop={e=>{
+                  const from=e.dataTransfer.getData('text/prism-shelf');
+                  if(!order.includes(from))return;
+                  e.stopPropagation();e.preventDefault();
+                  const next=order.filter(x=>x!==from);next.splice(order.indexOf(name),0,from);
+                  setOrder(next);localStorage.setItem('prism-shelves',next.join('|'));
+                }}><div className="shelf-top"><h2 draggable title="拖动调整栏目位置" onDragStart={e=>e.dataTransfer.setData('text/prism-shelf',name)}>{name}</h2>
                   <button onClick={()=>navigate('/library')}>浏览媒体库 <ChevronRight size={16}/></button></div>
                   <div className="film-rail">{rows.map(({primary:m,versions})=>
                     <article key={m.id}>
@@ -848,8 +890,9 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
 
               {/* 海报网格（同片多版本已自动合并，支持已看角标与多选管理） */}
               {filteredGroups.length > 0 ? (
-                <div className="collection-items" data-layout={layout}>
-                  {filteredGroups.map(({ primary: item, versions }, cardIdx) => {
+                <CollectionWindow count={filteredGroups.length} layout={layout} zoom={layout==='large'?zoom+70:zoom}>
+                  {(start,end)=>filteredGroups.slice(start,end).map(({ primary: item, versions }, offset) => {
+                    const cardIdx=start+offset;
                     const drive = detectLibraryItemDrive(item);
                     const isSelected = manageMode && selectedIds.has(item.id);
                     const isWatched = versions.some((v) => watchedIdSet.has(v.id));
@@ -984,7 +1027,7 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
                     </button>
                     );
                   })}
-                </div>
+                </CollectionWindow>
               ) : (
                 <div className="py-16 rounded-2xl cinema-card flex flex-col items-center justify-center gap-3 text-zinc-400">
                   <Sparkles className="w-8 h-8 text-sky-400/70" />
@@ -1004,7 +1047,7 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
                     ) : (
                       <button
                         onClick={() => {
-                          setDefinition('');setRated(false);setYear('');
+                          setFacet('');setMulti(false);setDefinition('');setRated(false);setYear('');
                           setDriveFilter('all');
                           setTypeFilter('all');
                           setWatchFilter('all');

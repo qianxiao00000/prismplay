@@ -33,6 +33,7 @@ function formatFriendlyError(err: unknown): string {
   if (/TIMED_OUT|ETIMEDOUT|timeout|abort/i.test(raw)) {
     return '连接 GitHub 超时：请在「设置 → 网络与 TMDB」配置本机代理或 GitHub 加速前缀后重试';
   }
+  if (/ERR_PROXY|ERR_TUNNEL/i.test(raw))return '无法连接代理，请在设置的网络页检测代理或选择直连';
   if (/ERR_CONNECTION|ENOTFOUND|ECONNREFUSED|ECONNRESET/i.test(raw)) {
     return '无法连接到 GitHub（网络受限或代理未开启），可配置代理或前往 Releases 下载';
   }
@@ -69,9 +70,14 @@ class UpdaterService {
     if (this.initialized) return;
     this.initialized = true;
 
-    // 禁用易在 GitHub CDN 超时/失败的差量 .blockmap 下载
+    // Prefer the NSIS differential path when the installed base is available.
     autoUpdater.autoDownload = false;
-    autoUpdater.disableDifferentialDownload = true;
+    autoUpdater.disableDifferentialDownload = false;
+    autoUpdater.on('error',()=>{ /* downloadUpdate handles failure and retries the full package */ });
+    autoUpdater.on('download-progress',p=>{
+      if(this.isDownloading)this.emit({...this.lastState,status:'downloading',percent:Math.floor(p.percent),
+        downloadedBytes:p.transferred,totalBytes:p.total,speedBps:p.bytesPerSecond});
+    });
     autoUpdater.autoInstallOnAppQuit = false;
 
     if (silentCheck && app.isPackaged) {
@@ -256,6 +262,22 @@ class UpdaterService {
     });
 
     try {
+      const base=path.join(process.env.LOCALAPPDATA||app.getPath('appData'),'prismplay-updater','installer.exe');
+      if(app.isPackaged && process.platform==='win32' && finalUrl===downloadUrl && fs.existsSync(base)){
+        try{
+          const update=await autoUpdater.checkForUpdates();
+          if(update?.updateInfo.version===version && update.isUpdateAvailable){
+            const [installer]=await autoUpdater.downloadUpdate();
+            if(installer && installer.endsWith('.exe') && fs.existsSync(installer)){
+              this.downloadedInstallerPath=installer;
+              this.emit({...this.lastState,status:'downloaded',installerPath:installer,percent:100,message:'新版已就绪，点击安装并重启'});
+              return this.lastState;
+            }
+          }
+        } catch {
+          this.emit({...this.lastState,status:'downloading',message:'增量更新不可用，正在下载完整安装包…'});
+        }
+      }
       const res = await net.fetch(finalUrl, {
         headers: { 'User-Agent': 'PrismPlay-Updater/1.4' },
         redirect: 'follow',
@@ -311,7 +333,7 @@ class UpdaterService {
         await new Promise<void>((resolve) => writer.end(() => resolve()));
       }
 
-      if (downloadedBytes < 5 * 1024 * 1024) {
+      if (downloadedBytes < 5 * 1024 * 1024 || (totalBytes>0 && downloadedBytes!==totalBytes)) {
         try {
           fs.unlinkSync(partPath);
         } catch {

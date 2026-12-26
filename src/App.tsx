@@ -18,6 +18,11 @@ import { FileBrowser } from '@/pages/FileBrowser';
 import { ResourceCatalog } from '@/pages/ResourceCatalog';
 
 const AppShell: React.FC = () => {
+  const {settings}=useApp();
+  useEffect(()=>{
+    document.documentElement.dataset.theme=settings.theme||'ice';
+    document.documentElement.dataset.motion=settings.reduceMotion?'off':'on';
+  },[settings.theme,settings.reduceMotion]);
   const { setShowShortcuts, playLocalOrUrl, toast, showToast } = useApp();
   const [draggingOver, setDraggingOver] = useState(false);
   const [showSpotlight, setShowSpotlight] = useState(false);

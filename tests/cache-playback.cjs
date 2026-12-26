@@ -26,7 +26,10 @@ const cinema=require('../dist-electron/services/cinema');
 server.listen(0,'127.0.0.1',async()=>{
   let socket;
   try{
-    const playback=cinema.playCinema(new (require('events').EventEmitter)(),'http://127.0.0.1:'+server.address().port+'/video.mp4','PrismPlay test',0,{hardwareAcceleration:true});
+    const parent=new (require('events').EventEmitter)();
+    let status;
+    parent.webContents={isDestroyed:()=>false,send:(name,data)=>{if(name==='cinema:status')status=data}};
+    const playback=cinema.playCinema(parent,'http://127.0.0.1:'+server.address().port+'/video.mp4','PrismPlay test',0,{hardwareAcceleration:true,cinemaRtx:process.argv.includes('--rtx')?'super':'off',cinemaDisk:process.argv.includes('--disk')});
     await delay(4500);
     socket=net.connect(pipe);
     let tail='',id=0;
@@ -44,6 +47,18 @@ server.listen(0,'127.0.0.1',async()=>{
     const get=k=>command('get_property',k);
     await command('set_property','pause',true);
     console.log('VO configured',await get('vo-configured'),(await get('video-out-params')).w);
+    assert.equal(await get('border'),false);
+    if(process.argv.includes('--disk')){
+      assert.ok(status.disk);
+      assert.ok(!fs.readFileSync('release/check-mpv.log','utf8').includes('Failed to create file cache'),'disk cache unavailable');
+    }
+    if(status.disk)assert.ok((await get('demuxer-cache-state'))['file-cache-bytes']>0);
+    assert.ok(status.tracks.some(t=>t.type==='audio'));
+    cinema.controlCinema('brightness:7');
+    await delay(200);
+    assert.equal(await get('brightness'),7);
+    cinema.controlCinema('brightness:0');
+    await command('keypress','TAB');
     const ahead=await get('demuxer-cache-duration');
     const start=await get('time-pos'),before=requests;
     console.log('Renderer',await get('current-vo'),'Buffered',ahead,'Start',start);
@@ -53,12 +68,19 @@ server.listen(0,'127.0.0.1',async()=>{
       console.log('After seek',i,t,'new requests',requests-before);
       assert.ok(Math.abs(t-start-i*5)<0.3);
     }
+    await command('script-message-to','osc','osc-visibility','always','no');
+    await delay(750);
+    assert.ok(status?.paused && status.ahead>0 && Math.abs(status.time-start-15)<0.3);
     await command('screenshot-to-file',require('path').resolve('release/cache-frame.png'),'window');
     assert.equal(requests,before);
-    await command('quit');
+    if(process.argv.includes('--end')){
+      await command('seek',-1,'absolute+exact');
+      await command('set_property','pause',false);
+    }else await command('quit');
     const result=await playback;
     console.log(result);
     assert.ok(result.ready);
+    assert.equal(result.ended,process.argv.includes('--end'));
   }catch(e){console.error(e);process.exitCode=1}
   finally{socket?.destroy();cinema.closeCinema();server.close()}
 });

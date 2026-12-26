@@ -98,3 +98,24 @@ main > div:not(.bg-black) {animation:arrive .26s ease-out}
 .quality-drawer {animation:sweep .2s ease-out;max-height:calc(100% - 130px);overflow-y:auto}
 @media(max-width:900px){.player-glass{left:0;right:0;bottom:0;border-radius:0;padding:6px 10px}.feature-screen>div.flex-col{width:77%}.feature-screen>div.right-7{bottom:10px}}
 @media(max-height:420px){.player-glass{bottom:0;padding:3px 6px;left:0;right:0}}
+
+:root[data-theme=night]{--surface:#070e1d;--ice:#adbbff;--panel:#111a30}
+:root[data-theme=graphite]{--surface:#1b1c20;--ice:#d1deec;--panel:#292b30}
+:root[data-theme=oled]{--surface:#000;--ice:#69cfff;--panel:#08090b}
+:root[data-theme]:not([data-theme=ice]) :is(.prism-page,.prism-nav,.search-screen,.saved-screen,.detail-screen,[class~="bg-[#0C0D11]"]){background-color:var(--surface)}
+:root[data-theme]:not([data-theme=ice]) :is(.cinema-card,.view-choices>*){background-color:var(--panel)}
+.film-logo{max-width:min(390px,100%);max-height:112px;object-fit:contain;object-position:left}
+.shelf-top h2[draggable]{cursor:grab}
+.view-choices .facet{width:190px}
+.feature-screen>img{animation:film-enter .7s ease-out,film-drift 14s ease-out forwards}
+@keyframes film-enter{from{opacity:.24}to{opacity:1}}
+@keyframes film-drift{from{transform:scale(1)}to{transform:scale(1.045)}}
+:root[data-motion=off] *, :root[data-motion=off] *::before,:root[data-motion=off] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(prefers-reduced-motion:reduce){.feature-screen>img{animation:none}}
+.collection-items button:focus-visible,.film-rail button:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
+@media(max-width:1100px){.collection-head{align-items:flex-start;flex-direction:column}.view-choices>*{padding:0 8px;height:32px}.film-logo{max-height:78px}}
+
+.film-art,.collection-items>button>div:first-child{background:linear-gradient(115deg,#111823,#1d2735,#111823);background-size:200% 100%}
+.film-art:has(img),.collection-items>button>div:first-child:has(img){animation:poster-wait 1.3s ease-out 2}
+@keyframes poster-wait{to{background-position:200% 0}}
+@media(prefers-reduced-motion:reduce){.film-art:has(img),.collection-items>button>div:first-child:has(img){animation:none}}

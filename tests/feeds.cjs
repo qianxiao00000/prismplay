@@ -29,3 +29,9 @@ test('parallel reads isolate HTTP errors',async t=>{
   assert.equal(ok.films.length,1);
   assert.equal(bad.error,'HTTP 503');
 });
+
+test('match alternate titles without merging remakes across years',()=>{
+  const body=JSON.stringify([2001,2021].map(year=>({title:'示例',year,originalTitle:'Example',url:'https://example.org/movie'})));
+  const rows=parseFeed({...m,type:'json_api'},body,base,'EXAMPLE 2021');
+  assert.deepEqual(rows.map(x=>x.year),['2021']);
+});

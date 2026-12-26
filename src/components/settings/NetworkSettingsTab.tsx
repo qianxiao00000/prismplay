@@ -49,7 +49,7 @@ export const NetworkSettingsTab: React.FC = () => {
         <button className="rounded-lg px-4 py-2 bg-sky-500 text-sm text-white" disabled={testing} onClick={async()=>{
           setTesting(true);
           try {setChecks(await window.prismApi!.app.diagnose())}catch{showToast('诊断失败','warning')}finally{setTesting(false)}
-        }}>{testing?'检测中…':'检测搜索网络'}</button>
+        }}>{testing?'检测中…':'检测搜索、海报与更新服务'}</button>
         {checks.map(row=><div key={row.name} className="grid grid-cols-4 py-2 gap-3 text-xs text-zinc-300">
           <span>{row.name}</span><span>{row.status}</span><span>{row.ms} ms</span><span>{row.route}</span>
         </div>)}

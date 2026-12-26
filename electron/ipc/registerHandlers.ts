@@ -143,12 +143,15 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     if (event.sender !== controls.getWindow()?.webContents) throw Error('无效窗口');
     return Promise.all([
       ['PanSou 搜索','https://so.252035.xyz/api/search?kw=Demo&res=merge'],
+      ['GitHub 更新','https://api.github.com/repos/qianxiao00000/prismplay/releases/latest'],
+      ['TMDB 服务','https://www.themoviedb.org/'],
       ['QuanPan 首页','https://quanpan.xyz/'],
       ['VidHub 首页','https://vidhub2.top/']
     ].map(async ([name,url])=>{
       const start=Date.now();
-      const route=await session.defaultSession.resolveProxy(url);
+      let route='未知';
       try {
+        route=await session.defaultSession.resolveProxy(url);
         const res=await net.fetch(url,{signal:AbortSignal.timeout(7000)});
         const code=res.status;
         const valid=name.startsWith('PanSou') && res.ok ? !!(await res.json() as {data?:unknown}).data : res.ok;

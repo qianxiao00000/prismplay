@@ -1,6 +1,6 @@
 {
   "name": "prismplay",
-  "version": "2.3.0",
+  "version": "3.0.0",
   "description": "PrismPlay（棱镜）- 个人云盘 / Alist (WebDAV) + TMDB 影院海报墙与 4K 桌面播放器",
   "private": true,
   "author": "PrismPlay Contributors",
@@ -59,6 +59,7 @@
       "node_modules/ffmpeg-static/**/*"
     ],
     "extraResources": [
+      { "from": "electron/player/prism.lua", "to": "player/prism.lua" },
       { "from": "release/player", "to": "player", "filter": ["mpv.exe", "*.dll", "*.txt", "doc/**/*", "LICENSE*"] },
       {
         "from": "build/icon.png",

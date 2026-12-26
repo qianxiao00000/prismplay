@@ -20,6 +20,7 @@ import { TmdbMatchModal } from '@/components/TmdbMatchModal';
 
 export const Detail: React.FC = () => {
   const navigate = useNavigate();
+  const {libraryItems,openLibraryDetail}=useApp();
   const {
     selectedDetailMedia,
     setSelectedDetailMedia,
@@ -121,6 +122,12 @@ export const Detail: React.FC = () => {
   const displayBackdrop = tmdb?.backdropUrl || selectedDetailMedia.backdropUrl || displayPoster;
   const displayOverview =
     tmdb?.overview || selectedDetailMedia.overview || '暂无影片剧情简介，可点击重匹配 TMDB 补全。';
+  const record=libraryItems.find(x=>x.id===selectedDetailMedia.mediaKey);
+  const series=tmdb?.collection||record?.collection;
+  const directors=tmdb?.directors||record?.directors||[];
+  const trailer=tmdb?.trailerKey||record?.trailerKey;
+  const related=libraryItems.filter(x=>x.id!==record?.id && x.title!==selectedDetailMedia.title &&
+    (series?x.collection===series:x.genres?.some(g=>record?.genres.includes(g)))).sort((a,b)=>(b.rating||0)-(a.rating||0)).slice(0,12);
   const displayCast = tmdb?.cast?.length ? tmdb.cast : selectedDetailMedia.cast || [];
   const displayRating = tmdb?.rating || selectedDetailMedia.rating;
   const displayGenres = tmdb?.genres?.length ? tmdb.genres : selectedDetailMedia.genres || [];
@@ -285,8 +292,13 @@ export const Detail: React.FC = () => {
               </div>
 
               <h1 className="text-2xl md:text-3xl font-bold text-white tracking-tight">
-                {selectedDetailMedia.title}
+                <FilmTitle title={selectedDetailMedia.title} url={tmdb?.logoUrl||record?.logoUrl}/>
               </h1>
+              <div className="mt-3 flex gap-4 flex-wrap text-sm text-sky-100">
+                {directors.map(name=><button key={name} onClick={()=>navigate('/search?q='+encodeURIComponent(name))}>导演 · {name}</button>)}
+                {record && <span>{record.sourceName} {record.episodes[0]?.fileSize?' · '+(record.episodes[0].fileSize/1073741824).toFixed(2)+' GB':''}</span>}
+                {trailer && /^[\w-]{11}$/.test(trailer) && <button onClick={()=>void window.prismApi?.updater.openReleases('https://www.youtube.com/watch?v='+trailer)}>官方预告 ↗</button>}
+              </div>
 
               <p className="synopsis text-xs md:text-[13px] text-zinc-300/90 leading-relaxed mt-3.5 max-w-3xl">
                 {displayOverview}
@@ -306,7 +318,7 @@ export const Detail: React.FC = () => {
                 >
                   <Play className="w-4 h-4 fill-zinc-950" />
                   {historyRecord && historyRecord.currentTime > 10
-                    ? `继续观看（${resumePct}%）`
+                    ? `继续观看 · ${formatDuration(historyRecord.currentTime)}`
                     : '立即播放'}
                 </button>
 
@@ -361,24 +373,24 @@ export const Detail: React.FC = () => {
                   </span>
                 </h2>
                 {routes.length > 1 && (
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
                     {routes.map((r, rIdx) => (
                       <button
                         key={r.id}
                         onClick={() => setSelectedRouteIdx(rIdx)}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
                           selectedRouteIdx === rIdx
-                            ? 'bg-violet-500 text-white'
+                            ? 'bg-sky-500 text-white'
                             : 'text-zinc-400 hover:text-zinc-100'
                         }`}
                       >
-                        {r.routeName}
+                        {r.routeName} {r.episodes[0]?.specs?.slice(0,2).join(' · ')}
                       </button>
                     ))}
                   </div>
                 )}
                 {seasons.length > 1 && (
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
                     {seasons.map((s) => (
                       <button
                         key={s}
@@ -471,6 +483,10 @@ export const Detail: React.FC = () => {
         )}
 
         {/* 演职员列表 */}
+        {related.length>0 && <section className="mt-8"><h2>{series||'相似影片'}</h2><div className="film-rail">
+          {related.map(x=><button key={x.id} onClick={()=>openLibraryDetail(x)} className="text-left truncate text-sm">
+            <img loading="lazy" alt="" className="w-full object-cover aspect-[2/3] rounded-xl mb-2 bg-white/5" src={x.posterUrl}/>{x.title}</button>)}
+        </div></section>}
         {displayCast.length > 0 && (
           <section className="space-y-3.5">
             <div className="flex items-center gap-2">
@@ -539,3 +555,6 @@ export const Detail: React.FC = () => {
     </div>
   );
 };
+
+import {FilmTitle} from '@/components/FilmTitle';
+import {formatDuration} from '@/utils/format';

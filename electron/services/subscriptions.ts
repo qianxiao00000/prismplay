@@ -16,11 +16,16 @@ function http(value: string, base?: string) {
   } catch { return ''; }
 }
 
+function splitTerm(query:string){
+  const text=query.trim().normalize('NFKC').toLowerCase();
+  const match=text.match(/^(.+?)\s+((?:19|20)\d\d)$/);
+  return {title:match?.[1]||text,year:match?.[2]};
+}
 export function parseFeed(source: SourceConfig, text: string, base: string, query: string) {
   const films: Film[] = [];
-  const term = query.trim().toLowerCase();
-  function add(title: string, year: string, groups: string[], labels: string[]) {
-    if (!title || !title.toLowerCase().includes(term) || films.length >= 150) return;
+  const {title:term,year:requestedYear}=splitTerm(query);
+  function add(title: string, year: string, groups: string[], labels: string[], aliases='') {
+    if (!title || (requestedYear && year!==requestedYear) || ![title,aliases].some(x=>x.normalize('NFKC').toLowerCase().replace(/\s/g,'').includes(term.replace(/\s/g,''))) || films.length >= 150) return;
     const routes: RouteItem[] = [];
     groups.forEach((group, i) => {
       const id = source.id + ':' + films.length + ':' + i;
@@ -60,7 +65,8 @@ export function parseFeed(source: SourceConfig, text: string, base: string, quer
     for (const r of rows) {
       if (!r) continue;
       add(String(r.vod_name || r.title || '').trim(), String(r.vod_year || r.year || ''),
-        String(r.vod_play_url || r.url || '').split('$$$'), String(r.vod_play_from || '').split('$$$'));
+        String(r.vod_play_url || r.url || '').split('$$$'), String(r.vod_play_from || '').split('$$$'),
+        [r.vod_sub,r.vod_en,r.originalTitle,r.aliases].filter(Boolean).join(' '));
     }
   }
   if (!term && !films.length) throw Error('未发现可识别的 HTTP(S) 播放地址');
@@ -73,7 +79,7 @@ export async function readFeed(source: SourceConfig, query: string, request: typ
     const url = new URL(http(source.url));
     if (source.type === 'json_api' && /\/provide\/vod\/?$/i.test(url.pathname)) {
       url.searchParams.set('ac', 'detail');
-      if (query) url.searchParams.set('wd', query);
+      if (query) url.searchParams.set('wd', splitTerm(query).title);
     }
     const response = await request(url, { signal: AbortSignal.timeout(10000), headers: source.headers });
     if (!response.ok || !response.body) throw Error('HTTP ' + response.status);

@@ -121,7 +121,7 @@ import {
   splitHighlightParts,
 } from '@/utils/resourceSearch';
 
-type SearchTab = 'sites' | 'all' | 'library' | 'catalog' | 'online';
+type SearchTab = 'feeds' | 'sites' | 'all' | 'library' | 'catalog' | 'online';
 
 function extractShareLinkFromText(raw: string): {
   provider: CloudProvider;
@@ -184,6 +184,9 @@ export const Search: React.FC = () => {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const [input, setInput] = useState(urlQuery);
+  const [feeds,setFeeds]=useState<import('../../electron/services/subscriptions').SubscriptionResult[]>([]);
+  const [catalogError,setCatalogError]=useState(false);
+  const [catalogRetry,retryCatalog]=useState(0);
   const [activeTab, setActiveTab] = useState<SearchTab>('all');
 
   // 本地资源表（8,000+ 整理片单）
@@ -231,24 +234,22 @@ export const Search: React.FC = () => {
     if (!window.prismApi) return;
     void (async () => {
       try {
-        const [cached, acc] = await Promise.all([
-          window.prismApi!.resources.getCatalog(),
-          window.prismApi!.cloud.getAccountStatuses(),
-        ]);
-        setAccounts(acc);
+        setCatalogError(false);
+        void window.prismApi!.cloud.getAccountStatuses().then(setAccounts).catch(()=>{});
+        const cached=await window.prismApi!.resources.getCatalog();
         if (cached && cached.items.length > 0) {
           setCatalog(cached);
         } else {
           setLoadingCatalog(true);
           const synced = await window.prismApi!.resources.sync().catch(() => null);
-          if (synced) setCatalog(synced);
+          if (synced) setCatalog(synced); else setCatalogError(true);
           setLoadingCatalog(false);
         }
       } catch {
-        setLoadingCatalog(false);
+        setCatalogError(true);setLoadingCatalog(false);
       }
     })();
-  }, []);
+  }, [catalogRetry]);
 
   const query = (urlQuery || input).trim();
 
@@ -318,13 +319,14 @@ export const Search: React.FC = () => {
     return libraryItems.filter((item) => {
       const fields = [
         item.title,
-        item.originalTitle || '',
+        item.originalTitle || '',item.collection||'',...(item.aliases||[]),...(item.directors||[]),
         item.year || '',
         ...(item.genres || []),
         ...(item.cast || []).map((c) => c.name),
         ...item.episodes.map((ep) => ep.title),
       ];
-      return fields.some((f) => fuzzyMatchChinese(f, query));
+      const parts=query.split(/\s+/).filter(Boolean);
+      return parts.every(part=>/^(19|20)\d{2}$/.test(part)?part===item.year||part===item.title:fields.some(f=>fuzzyMatchChinese(f,part)));
     });
   }, [libraryItems, query]);
 
@@ -595,7 +597,7 @@ export const Search: React.FC = () => {
               <div className="flex flex-wrap items-center gap-1 py-1">
                 {(
                   [
-                    { id: 'all', label: '综合' }, { id:'sites',label:'网站' },
+                    { id: 'all', label: '综合' }, {id:'feeds',label:'订阅'}, { id:'sites',label:'网站入口 ↗' },
                     { id: 'library', label: `媒体库 ${groupedLibrary.length}` },
                     { id: 'catalog', label: `资源库 ${catalogResults.length}` },
                     {
@@ -671,13 +673,17 @@ export const Search: React.FC = () => {
 
       {/* 结果滚动区 */}
       <div className="flex-1 overflow-y-auto px-[var(--edge)] py-6">
-        {activeTab === 'all' && <SubscriptionShelf key={urlQuery} query={urlQuery} />}
+        {catalogError && (activeTab==='all'||activeTab==='catalog') && <button className="block mx-auto text-sm text-amber-300 mb-4" onClick={()=>retryCatalog(x=>x+1)}>资源库读取失败 · 单独重试</button>}
+        {activeTab==='all' && query && <SourceMatches library={libraryResults} feeds={feeds} catalog={catalogResults} online={onlineItems}/>}
+        <div hidden={activeTab!=='all' && activeTab!=='feeds'}>
+          <SubscriptionShelf key={urlQuery} query={urlQuery} onRows={setFeeds}/>
+        </div>
         {(!query || activeTab === 'sites') && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
         {(!query || activeTab==='sites') && window.prismApi?.app.directory && <Directory query={query} />}
         {!query ? (
           <p className="text-center text-xs text-zinc-400 my-5">本地 {libraryItems.length} 部 · 资源库 {groupedCatalog.length.toLocaleString()} 条 · 网站结果在独立窗口打开</p>
         ) : (
-          <div className="max-w-6xl mx-auto space-y-7 pb-10" hidden={activeTab==='sites'}>
+          <div className="max-w-6xl mx-auto space-y-7 pb-10" hidden={activeTab==='sites'||activeTab==='feeds'}>
             {/* 区块 1：我的海报墙（已入库，秒播） */}
             {(activeTab === 'all' || activeTab === 'library') &&
               (libraryResults.length > 0 || activeTab === 'library') && (
@@ -696,7 +702,7 @@ export const Search: React.FC = () => {
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
                       {groupedLibrary.map(([item,...others]) => (
                         <button
-                          key={item.id}
+                          key={item.id} id={'library-'+item.id}
                           onClick={() => openLibraryDetail(item,[item,...others])}
                           className="group flex flex-col text-left focus:outline-none"
                         >
@@ -780,7 +786,7 @@ export const Search: React.FC = () => {
 
                         return (
                           <div
-                            key={group.id}
+                            key={group.id} id={'catalog-'+group.id}
                             className="px-4 py-3 hover:bg-white/[0.035] transition-colors flex flex-col md:flex-row md:items-center justify-between gap-2.5"
                           >
                             <div className="min-w-0 flex-1 space-y-1">
@@ -940,7 +946,7 @@ export const Search: React.FC = () => {
                         const justImported = importedIds.has(item.id);
                         return (
                           <div
-                            key={item.id}
+                            key={item.id} id={'online-'+item.id}
                             className="px-4 py-3 hover:bg-white/[0.035] transition-colors flex flex-col md:flex-row md:items-center justify-between gap-2.5"
                           >
                             <div className="min-w-0 flex-1 space-y-1">
@@ -1053,3 +1059,30 @@ export const Search: React.FC = () => {
     </div>
   );
 };
+
+type MatchRow={title:string;id:string;year?:string|number};
+function SourceMatches({library,feeds,catalog,online}:{library:MatchRow[];feeds:import('../../electron/services/subscriptions').SubscriptionResult[];catalog:MatchRow[];online:MatchRow[]}){
+  const groups=new Map<string,{title:string;year:string;targets:Map<string,string>}>();
+  const add=(title:string,year:string,label:string,id:string)=>{
+    const key=normalizeChinese(title).replace(/\s+/g,'');
+    if(!key)return;
+    const entry=groups.get(key+':'+year)||{title,year,targets:new Map<string,string>()};
+    if(!entry.targets.has(label))entry.targets.set(label,id);
+    groups.set(key+':'+year,entry);
+  };
+  library.forEach(x=>add(x.title,String(x.year||''),'媒体库','library-'+x.id));
+  feeds.forEach(r=>r.films.forEach(x=>add(x.title,x.year||'','订阅点播','feed-'+x.title.toLowerCase().replace(/\s+/g,'')+':'+x.year)));
+  catalog.slice(0,18).forEach(x=>add(x.title,String(x.year||''),'资源库','catalog-'+x.id));
+  online.slice(0,20).forEach(x=>add(x.title,'','网盘','online-'+x.id));
+  const rows=[...groups.values()].filter(x=>x.targets.size>1);
+  if(!rows.length)return null;
+  return <section className="mx-auto max-w-6xl mb-5"><h2 className="text-sm font-semibold mb-2">多来源匹配</h2>
+    {rows.slice(0,8).map(x=><div key={x.title+x.year} className="flex items-center flex-wrap gap-3 py-2 border-b border-white/10 text-sm">
+      <strong>{x.title}</strong><span className="text-zinc-400 mr-auto">{x.year}</span>
+      {[...x.targets].map(([label,id])=><button className="text-sky-300" key={label} onClick={()=>{
+        const node=document.getElementById(id);
+        if(node instanceof HTMLDetailsElement)node.open=true;
+        node?.scrollIntoView({block:'center'});node?.animate([{backgroundColor:'#38bdf83b'},{backgroundColor:'transparent'}],700);
+      }}>{label} ↓</button>)}</div>)}
+  </section>
+}

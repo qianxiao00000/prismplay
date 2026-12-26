@@ -55,28 +55,50 @@ export function SubscriptionSettings() {
   </section>;
 }
 
-export function SubscriptionShelf({ query }: { query: string }) {
+type FeedRow=SubscriptionResult & {id:string};
+const feedCache=new Map<string,{expires:number;row:FeedRow}>();
+export function SubscriptionShelf({ query,onRows }: { query:string;onRows?:(rows:FeedRow[])=>void }) {
   const { sources, openPlayer } = useApp();
-  const [results, setResults] = useState<SubscriptionResult[]>([]);
-  const [busy, setBusy] = useState(false);
-  const enabled = sources.some(s => s.enabled && s.type !== 'webdav');
-  useEffect(() => {
-    if (!enabled || !window.prismApi) return;
-    let active = true;
-    setBusy(true);
-    setResults([]);
-    const pending = sources.filter(s => s.enabled && s.type !== 'webdav');
-    let left = pending.length;
-    const timer = window.setTimeout(()=>{
-      for (const source of pending) {
-        window.prismApi!.sources.feeds(query,source.id)
-          .then(rows=>{if(active)setResults(prev=>prev.concat(rows))})
-          .catch(()=>{if(active)setResults(prev=>prev.concat({name:source.name,error:'连接失败',films:[],ms:0}))})
-          .finally(()=>{if(active && --left===0)setBusy(false)});
+  const [results,setResults]=useState<FeedRow[]>([]);
+  const [pending,setPending]=useState<string[]>([]);
+  const enabled=sources.some(s=>s.enabled && s.type!=='webdav');
+  const busy=pending.length>0;
+  const generation=React.useRef(0);
+  useEffect(()=>{onRows?.(results)},[results,onRows]);
+  async function load(id:string,refresh=false){
+    const source=sources.find(x=>x.id===id);
+    if(!source || !window.prismApi)return;
+    const ticket=generation.current;
+    const key=JSON.stringify([id,source.url,source.type,source.headers,query]);
+    const cached=feedCache.get(key);
+    setPending(p=>p.concat(id));
+    let row:FeedRow;
+    let timer=0;
+    try{
+      if(!refresh && cached && cached.expires>Date.now())row=cached.row;
+      else {
+        const response=await Promise.race([window.prismApi.sources.feeds(query,id),new Promise<never>((_,reject)=>{
+          timer=window.setTimeout(()=>reject(new Error('连接超时')),15000);
+        })]);
+        if(!response[0])throw Error('无返回结果');
+        row={...response[0],id};
+        if(!row.error){
+          if(feedCache.size>=24)feedCache.delete(feedCache.keys().next().value!);
+          feedCache.set(key,{row,expires:Date.now()+120000});
+        }
       }
-    },120);
-    return ()=>{active=false;clearTimeout(timer)};
-  }, [enabled, query, sources]);
+    }catch(err){
+      row={id,name:source.name,films:[],ms:0,error:err instanceof Error && err.message==='连接超时'?'连接超时':'连接失败'};
+    }finally{clearTimeout(timer)}
+    if(ticket!==generation.current)return;
+    setPending(p=>p.filter(x=>x!==id));
+    setResults(prev=>[...prev.filter(x=>x.id!==id),row]);
+  }
+  useEffect(()=>{
+    setResults([]);setPending([]);
+    const timer=setTimeout(()=>sources.filter(s=>s.enabled&&s.type!=='webdav').forEach(s=>void load(s.id)),120);
+    return ()=>{clearTimeout(timer);generation.current++};
+  },[sources,query]);
   const merged = new Map<string, SubscriptionResult['films'][number]>();
   for (const r of [...results].sort((a,b) => a.ms - b.ms)) {
     for (const film of r.films) {
@@ -94,9 +116,15 @@ export function SubscriptionShelf({ query }: { query: string }) {
   return <section className={panel + ' mx-auto max-w-6xl mb-4'}>
     <div className="flex justify-between"><strong>订阅点播 · {busy ? '读取中…' : rows.length}</strong>
       <Link className="text-sky-300" to="/settings?tab=feeds">{enabled ? '管理片源' : '添加 M3U / JSON 片源'}</Link></div>
-    {results.map((r,i) => <span key={i} className="mr-3 text-xs text-zinc-400">{r.name} · {r.error || r.films.length + ' 项'} · {r.ms} ms</span>)}
+    <div className="flex flex-wrap gap-2" aria-live="polite">
+      {sources.filter(s=>s.enabled && s.type!=='webdav').map(s=>{
+        const r=results.find(row=>row.id===s.id);
+        return <button key={s.id} className={control+(r?.error?' text-amber-300':'')} disabled={pending.includes(s.id)}
+          onClick={()=>void load(s.id,true)}>{s.name} · {pending.includes(s.id)||!r?'读取中…':r.error?r.error+' · 重试':r.films.length+' 项 · '+r.ms+' ms ↻'}</button>
+      })}
+    </div>
     <div className="max-h-72 overflow-auto">
-      {rows.map(([key, film]) => <details key={key} className="py-2 border-t border-white/10">
+      {rows.map(([key, film]) => <details id={'feed-'+key} key={key} className="py-2 border-t border-white/10">
         <summary className="cursor-pointer">{film.title} {film.year} · {film.routes.length} 条线路</summary>
         {film.routes.map((route, routeIndex) => <div key={route.id} className="mt-2 flex flex-wrap items-center gap-2">
           {route.routeName}

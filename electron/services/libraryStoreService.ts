@@ -29,7 +29,8 @@ export interface LibraryEpisodeRecord {
   addedAt: number;
 }
 
-export interface LibraryItemRecord {
+import type { FilmExtras } from '../shared/types';
+export interface LibraryItemRecord extends FilmExtras {
   id: string;
   mediaType: 'movie' | 'tv';
   title: string;
@@ -211,6 +212,8 @@ class LibraryStoreService {
       originalTitle: meta.originalTitle || item.originalTitle,
       year: meta.releaseDate ? meta.releaseDate.slice(0, 4) : item.year,
       tmdbId: meta.id,
+      logoUrl:meta.logoUrl, trailerKey:meta.trailerKey, collection:meta.collection,
+      directors:meta.directors, aliases:meta.aliases,
       posterUrl: meta.posterUrl || item.posterUrl,
       backdropUrl: meta.backdropUrl || item.backdropUrl,
       overview: meta.overview || item.overview,

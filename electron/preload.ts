@@ -241,6 +241,11 @@ const prismApi = {
 
   // 外部播放器（PotPlayer / MPV / VLC）
   cinema: {
+    onStatus: (cb:(status:import('./shared/types').CinemaStatus)=>void) => {
+      const listener=(_event:Electron.IpcRendererEvent,status:Parameters<typeof cb>[0])=>cb(status);
+      ipcRenderer.on('cinema:status',listener);
+      return ()=>ipcRenderer.removeListener('cinema:status',listener);
+    },
     play: (url:string,title:string,start:number) => ipcRenderer.invoke('cinema:play',url,title,start),
     control: (action:string) => ipcRenderer.invoke('cinema:control',action),
     close: () => ipcRenderer.invoke('cinema:close')

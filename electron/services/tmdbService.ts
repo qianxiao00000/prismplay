@@ -16,7 +16,8 @@ export interface TmdbEpisodeMeta {
   runtime?: number;
 }
 
-export interface TmdbMetadata {
+import type {FilmExtras} from '../shared/types';
+export interface TmdbMetadata extends FilmExtras {
   id: number;
   mediaType: 'movie' | 'tv';
   title: string;
@@ -189,12 +190,19 @@ export async function fetchTmdbDetailById(
     const detailUrl = new URL(`${apiBase}/${mediaType}/${tmdbId}`);
     detailUrl.searchParams.set('api_key', apiKey);
     detailUrl.searchParams.set('language', 'zh-CN');
-    detailUrl.searchParams.set('append_to_response', 'credits');
+    detailUrl.searchParams.set('append_to_response', 'credits,images,videos,alternative_titles');
+    detailUrl.searchParams.set('include_image_language','zh,en,null');
 
     const detailRes = await tmdbFetchJson(detailUrl.toString(), 10000);
     if (!detailRes.ok || !detailRes.json) return null;
     const detail = detailRes.json;
 
+    const logos=(detail.images as {logos?:{file_path:string;iso_639_1:string}[]})?.logos||[];
+    const logo=logos.find(x=>x.iso_639_1==='zh')||logos[0];
+    const trailer=(detail.videos as {results?:{official:boolean;site:string;type:string;key:string}[]})?.results?.find(x=>
+      x.official && x.site==='YouTube' && x.type==='Trailer' && /^[\w-]{11}$/.test(x.key));
+    const alt=detail.alternative_titles as {titles?:{title:string}[];results?:{title:string}[]};
+    const directors=(detail.credits as {crew?:{name:string;job:string}[]})?.crew?.filter(x=>x.job==='Director').map(x=>x.name)||[];
     const credits = (detail.credits || {}) as { cast?: Array<Record<string, unknown>> };
     const cast: TmdbCastMember[] = (credits.cast || []).slice(0, 12).map((c) => ({
       name: String(c.name || ''),
@@ -239,6 +247,9 @@ export async function fetchTmdbDetailById(
 
     return {
       id: tmdbId,
+      logoUrl:logo?.file_path ? imageBase+'/w500'+logo.file_path : undefined,
+      trailerKey:trailer?.key, directors, collection:(detail.belongs_to_collection as {name?:string})?.name,
+      aliases:(alt?.titles||alt?.results||[]).map(t=>t.title).filter(Boolean).slice(0,60),
       mediaType,
       title: String(detail.title || detail.name || ''),
       originalTitle: String(detail.original_title || detail.original_name || ''),

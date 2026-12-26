@@ -189,8 +189,9 @@ export interface PrismApi {
     getProxyStats: () => Promise<ProxyStreamStats>;
   };
   cinema: {
+    onStatus: (cb:(status:import('@shared/types').CinemaStatus)=>void)=>()=>void;
     control: (action:string) => Promise<void>;
-    play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number}>;
+    play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number;ended:boolean;error?:string}>;
     close: () => Promise<void>;
   };
   externalPlayer: {

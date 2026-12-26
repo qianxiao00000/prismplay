@@ -32,6 +32,7 @@ import {
   QuarkPlayVariant,
   RouteSpeedResult,
 } from '@/types/media';
+import { CinemaPanel, CinemaTimeline } from '@/components/player/CinemaPanel';
 import { formatDuration } from '@/utils/format';
 import { alignEpisodeIndex } from '@/utils/episodeAlign';
 import { extractAmbientColor } from '@/utils/colorExtract';
@@ -776,6 +777,20 @@ export const Player: React.FC = () => {
 
   const [transcript,setTranscript] = useState(false);
   const [lineFilter,setLineFilter] = useState('');
+  const [nativeStatus,setNativeStatus]=useState<import('@shared/types').CinemaStatus | null>(null);
+  const checkpoint=useRef(0);
+  const lastPaused=useRef(false);
+  const allowNext=useRef(false);
+  allowNext.current=settings.cinemaNext!==false && sleepMode!=='episode';
+  useEffect(()=>window.prismApi?.cinema?.onStatus?.(status=>{
+    if(status.time>0 && (Date.now()-checkpoint.current>=15000 || (status.paused && !lastPaused.current))){
+      checkpoint.current=Date.now();
+      progressWriter.current(status.time,status.duration);
+    }
+    lastPaused.current=status.paused;
+    resumeTimeRef.current=status.time;
+    setNativeStatus(status);
+  }),[]);
   const [nativeOpen,setNativeOpen] = useState(false);
   const [override,setOverride] = useState<'web'|'native'|null>(null);
   const [hdrUrl,setHdrUrl]=useState('');
@@ -784,6 +799,14 @@ export const Player: React.FC = () => {
     (hdrUrl === currentEpisode?.url || /2160|4k|dolby|dovi|\bdv\b|hdr|hevc|h265|h\.265|\.mkv/i.test([activePlayback?.title,currentEpisode?.url,currentEpisode?.specs?.join(' ')].join(' '))));
   const progressWriter = useRef(saveProgressNow);
   progressWriter.current = saveProgressNow;
+  useEffect(()=>{
+    if(!nativeOpen || !nativeStatus || !allowNext.current || !nextEpisode || nativeStatus.duration<=120 ||
+      nativeStatus.duration-nativeStatus.time>90 || preloadedNextUrlRef.current===nextEpisode.url)return;
+    preloadedNextUrlRef.current=nextEpisode.url;
+    const sid=nextEpisode.sourceId||currentRoute?.sourceId;
+    if(nextEpisode.isWebDav && sid)void window.prismApi?.webdav.warmUp(sid,nextEpisode.url).catch(()=>{});
+    else if(/^https?:/.test(nextEpisode.url))void window.prismApi?.sources.preloadSegment(nextEpisode.url).catch(()=>{});
+  },[nativeStatus,nativeOpen,nextEpisode,currentRoute]);
   // 智能解析播放地址：WebDAV / MKV 自动探测音轨与内封字幕，非浏览器音频自动走内置 FFmpeg 无损直通+AAC有声转码
   useEffect(() => {
     const rawUrl = currentEpisode?.url || '';
@@ -814,6 +837,9 @@ export const Player: React.FC = () => {
 
     const initStream = async () => {
       if (nativeWanted && window.prismApi?.cinema) {
+        let issue='MPV 未能起播';
+        checkpoint.current=Date.now();
+        setNativeStatus(null);
         setNativeOpen(true);
         setResolvedPlayUrl('');
         try {
@@ -821,15 +847,24 @@ export const Player: React.FC = () => {
           if (cancelled) return;
           const result = await window.prismApi.cinema.play(target,activePlayback?.title || 'PrismPlay',resumeTimeRef.current);
           if(cancelled)return;
-          if(result.ready){
-            progressWriter.current(result.time,result.duration);
+          if(result.ready && !result.error){
+            progressWriter.current(result.ended && result.duration>0?result.duration:result.time,result.duration);
+            if(result.ended && nextEpisode && allowNext.current){
+              resumeTimeRef.current=0;
+              preloadedNextUrlRef.current=null;
+              setNativeOpen(false);
+              setEpisodeIndex(i=>i+1);
+              return;
+            }
             navigate(-1);
             return;
           }
+          if(result.error)issue=result.error;
+          if(result.time>0)resumeTimeRef.current=result.time;
         } catch { /* retain web playback */ }
         if(cancelled)return;
         setNativeOpen(false);
-        showToast('MPV 未能起播，正在使用网页内核','warning');
+        showToast(issue+'，正在使用网页内核','warning');
       }
       if (isM3u8 || !window.prismApi) {
         setUseTranscode(false);
@@ -1713,7 +1748,7 @@ export const Player: React.FC = () => {
 
       // P0 剧集最后 90 秒后台预热下一集（302 直链 + 前 2MB 热区 + 音轨缓存）
       if (
-        nextEpisode &&
+        settings.cinemaNext!==false && nextEpisode &&
         dur > 120 &&
         dur - ct <= 90 &&
         preloadedNextUrlRef.current !== nextEpisode.url
@@ -1729,7 +1764,7 @@ export const Player: React.FC = () => {
 
       // 临近片尾（按剧集记忆 skipOutroSec）触发 5 秒连播倒计时
       if (
-        nextEpisode &&
+        settings.cinemaNext!==false && nextEpisode &&
         sleepMode !== 'episode' &&
         !nextCountdownCancelledRef.current &&
         pref.skipOutroSec > 0 &&
@@ -1755,7 +1790,7 @@ export const Player: React.FC = () => {
         return;
       }
 
-      if (nextEpisode && !nextCountdownCancelledRef.current) {
+      if (settings.cinemaNext!==false && nextEpisode && !nextCountdownCancelledRef.current) {
         setNextCountdown((prev) => (prev === null ? 5 : prev));
       }
     };
@@ -1905,6 +1940,12 @@ export const Player: React.FC = () => {
   // 分级键盘快捷键系统（全屏与窗口模式 100% 一致，绝不因快进退全屏）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if(nativeOpen){
+        if((e.target as HTMLElement)?.closest('input,select,button,textarea'))return;
+        const action:Record<string,string>={' ':'toggle',ArrowRight:'forward',ArrowLeft:'back',f:'fullscreen'};
+        if(action[e.key]){e.preventDefault();void window.prismApi?.cinema.control(action[e.key])}
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -2063,7 +2104,7 @@ export const Player: React.FC = () => {
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
-    holdSpeed,
+    nativeOpen,holdSpeed,
     slowRouteTip,
     pref.subtitleOffsetSec,
     nextCountdown,
@@ -2209,15 +2250,23 @@ export const Player: React.FC = () => {
   return (
     <div className="flex-1 flex h-full overflow-hidden bg-black relative">
       {nativeOpen && <div className="absolute inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-[#0b0d12] text-white">
-        <img alt="" className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none" src={activePlayback.backdropUrl || activePlayback.poster || undefined}/>
+        <img alt="" className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none object-center" src={activePlayback.backdropUrl || activePlayback.poster || undefined}/>
         <div className="relative text-center px-10">
-          <p className="text-sky-300 text-sm mb-4">MPV · 原画窗口</p>
+          <p className="text-sky-300 text-sm mb-4">{nativeStatus?.video||'MPV · 原画窗口'}</p>
           <h1 className="text-4xl font-bold mb-4">{activePlayback.title}</h1>
-          <p className="text-zinc-300">视频在独立窗口播放，按 B 查看缓冲进度</p>
+          <p className="text-zinc-300">{!nativeStatus?'正在打开独立播放窗口…':nativeStatus.buffering?'正在缓冲…':nativeStatus.paused?'已暂停':'正在独立窗口播放'}</p>
         </div>
         <div className="player-glass flex flex-wrap items-center justify-center gap-2">
-          {Object.entries({back:'后退 5 秒',toggle:'播放 / 暂停',forward:'前进 5 秒',audio:'切换音轨',subtitle:'切换字幕',fullscreen:'全屏'}).map(([action,label]) =>
-            <button key={action} className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>void window.prismApi?.cinema.control(action)}>{label}</button>)}
+          {nativeStatus && <div className="w-full flex items-center gap-4 text-xs tabular-nums text-slate-200 pt-1">
+            <span>{formatDuration(nativeStatus.time)}</span>
+            <CinemaTimeline status={nativeStatus}/>
+            <span>{nativeStatus.duration>0?formatDuration(nativeStatus.duration):'--:--'}</span>
+            <span className="text-sky-200">已预读 {Math.floor(nativeStatus.ahead)} 秒</span>
+          </div>}
+          {nativeStatus && <CinemaPanel status={nativeStatus}/>}
+          {nextEpisode && nativeStatus && <button className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>{progressWriter.current(nativeStatus.time,nativeStatus.duration);resumeTimeRef.current=0;setEpisodeIndex(i=>i+1)}}>下一集</button>}
+          {Object.entries({back:'后退 5 秒',toggle:nativeStatus?.paused?'继续播放':'暂停',forward:'前进 5 秒',audio:'切换音轨',subtitle:'切换字幕',fullscreen:'全屏'}).map(([action,label]) =>
+            <button key={action} disabled={!nativeStatus} className="rounded-lg disabled:opacity-40 hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>void window.prismApi?.cinema.control(action)}>{label}</button>)}
           <button className="rounded-lg bg-sky-500/20 px-4 py-2 text-sm text-sky-200" onClick={()=>{setNativeOpen(false);setOverride('web')}}>切回网页内核</button>
         </div>
       </div>}

@@ -76,7 +76,14 @@ export interface TmdbSearchCandidate {
   posterUrl?: string;
 }
 
-export interface TmdbMetadata {
+export interface FilmExtras {
+  logoUrl?: string;
+  trailerKey?: string;
+  directors?: string[];
+  collection?: string;
+  aliases?: string[];
+}
+export interface TmdbMetadata extends FilmExtras {
   id: number;
   mediaType: 'movie' | 'tv';
   title: string;
@@ -218,7 +225,17 @@ export interface AppSettings {
   cinemaEngine?: 'auto' | 'native' | 'web';
   cinemaMotion?: 'off' | 'display' | 'motion';
   cinemaAudio?: 'normal' | 'night' | 'voice';
+  theme?: 'ice'|'night'|'graphite'|'oled';
+  reduceMotion?: boolean;
   cinemaBuffer?: number;
+  cinemaPlan?: 'auto'|'lite'|'balanced'|'smooth'|'uhd'|'custom';
+  cinemaAhead?: number;
+  cinemaBack?: number;
+  cinemaDisk?: boolean;
+  cinemaRtx?: 'off'|'super'|'hdr';
+  cinemaBorder?: boolean;
+  cinemaNext?: boolean;
+  cinemaPreset?: 'original'|'cinema'|'bright'|'anime'|'eco';
   cinemaSharpen?: boolean;
   cinemaSdr?: boolean;
   cinemaDeband?: boolean;
@@ -258,7 +275,7 @@ export interface LibraryEpisodeRecord {
   addedAt: number;
 }
 
-export interface LibraryItemWithEpisodes {
+export interface LibraryItemWithEpisodes extends FilmExtras {
   id: string;
   mediaType: 'movie' | 'tv';
   title: string;
@@ -592,4 +609,11 @@ export interface ProxyStreamStats {
   bufferedAheadBytes: number;
   activeConnections: number;
   updatedAt: number;
+}
+
+export interface CinemaStatus {
+  time:number; duration:number; paused:boolean; buffering:boolean; ahead:number;
+  disk:boolean; target:number; speed:number; video:string; decoder:string; fps:number; drops:number;
+  brightness:number; contrast:number; saturation:number; sharpen:number; volume:number;
+  tracks:{id:number;type:'sub'|'audio';label:string;selected:boolean}[];
 }
