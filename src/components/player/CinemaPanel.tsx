@@ -3,14 +3,15 @@ import type {CinemaStatus} from '@shared/types';
 import {SlidersHorizontal, X} from 'lucide-react';
 const send=(action:string)=>void window.prismApi?.cinema.control(action);
 const sliders=[['brightness','亮度'],['contrast','对比度'],['saturation','饱和度'],['sharpen','锐化'],['volume','音量']] as const;
-export function CinemaPanel({status:s}:{status:CinemaStatus}){
+export function CinemaPanel({status:s,onPanel}:{status:CinemaStatus;onPanel?:(value:boolean)=>void}){
   const [open,setOpen]=useState(false);
+  React.useEffect(()=>{onPanel?.(open);return ()=>onPanel?.(false)},[onPanel,open]);
   return <>
-    <button onClick={()=>setOpen(true)} className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm flex items-center gap-2"><SlidersHorizontal size={16}/>画面与音轨</button>
+    <button onClick={()=>setOpen(!open)} className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm flex items-center gap-2"><SlidersHorizontal size={16}/>画面与音轨</button>
     {open && <aside className="absolute right-0 bottom-full mb-3 w-[min(370px,92vw)] max-h-[60vh] overflow-y-auto rounded-2xl border border-white/10 bg-[#0c111af7] p-5 shadow-2xl text-sm text-left">
       <header className="flex justify-between items-center mb-4"><strong>播放设置</strong><button aria-label="关闭" onClick={()=>setOpen(false)}><X size={18}/></button></header>
       <p className="text-sky-200">{s.video}</p>
-      <p className="text-xs text-zinc-400 my-3 leading-6">{s.decoder} · {s.fps.toFixed(2)} fps · 丢帧 {s.drops}<br/>{(s.speed/1048576).toFixed(1)} MiB/s · {s.disk?'磁盘':'内存'}预读目标 {s.target} 秒</p>
+      <p className="text-xs text-zinc-400 my-3 leading-6">{s.decoder} · {s.fps.toFixed(2)} fps {s.rife && <>→ {s.outputFps.toFixed(1)} fps · RIFE</>} · 丢帧 {s.drops}<br/>{(s.speed/1048576).toFixed(1)} MiB/s · {s.disk?'磁盘':'内存'}预读目标 {s.target} 秒</p>
       {(['audio','sub'] as const).map(type=><label className="flex gap-4 items-center mb-3" key={type}>{type==='audio'?'音轨':'字幕'}
         <select className="flex-1 min-w-0 p-2 bg-zinc-800 rounded-lg" value={s.tracks.find(t=>t.type===type&&t.selected)?.id||0}
           onChange={e=>send((type==='audio'?'aid:':'sid:')+e.target.value)}>

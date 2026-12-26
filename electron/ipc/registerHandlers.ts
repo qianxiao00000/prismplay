@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, ipcMain, Menu, session } from 'electron';
 import { sites } from '../shared/sites';
 import { knownSite, loadDirectory } from '../services/siteDirectory';
+import { searchSite,resolveSiteHit } from '../services/siteSearch';
 import { vidHubTitles, vidHubUrl } from '../services/vidhub';
 import {
   AppSettings,
@@ -11,7 +12,7 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
-import { playCinema, closeCinema, controlCinema } from '../services/cinema';
+import { playCinema, closeCinema, controlCinema, setCinemaBounds } from '../services/cinema';
 import { net } from 'electron';
 import { readFeed } from '../services/subscriptions';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
@@ -128,6 +129,9 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
 
   // ---- 应用信息 ----
+  ipcMain.on('cinema:bounds',(event,rect:number[])=>{
+    if(controls.getWindow()?.webContents===event.sender)setCinemaBounds(rect);
+  });
   ipcMain.handle('cinema:play', (event, url:string, title:string, start:number) => {
     const parent = controls.getWindow();
     if (!parent || parent.webContents !== event.sender) throw Error('无效窗口');
@@ -162,6 +166,10 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
   ipcMain.handle('app:getVersion', () => app.getVersion());
   const siteWindows = new Map<string, BrowserWindow>();
+  ipcMain.handle('app:searchSite',(event,host:string,term:string,refresh:boolean)=>{
+    if(event.sender!==controls.getWindow()?.webContents)throw Error('无效窗口');
+    return searchSite(host,term,refresh,(url,opts)=>net.fetch(String(url),opts));
+  });
   ipcMain.handle('app:vidHubTitles', event => {
     if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
     return vidHubTitles((url, opts) => net.fetch(String(url), opts));
@@ -175,7 +183,7 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     if (!parent || event.sender !== parent.webContents) return false;
     if (typeof target !== 'string') return false;
     const home = target === 'libvio.host' ? 'https://www.libvio.app/all.html'
-      : vidHubUrl(target) || (sites.some(([h]) => h === target) ? 'https://' + target + '/' : knownSite(target) ? target : '');
+      : resolveSiteHit(target) || vidHubUrl(target) || (sites.some(([h]) => h === target) ? 'https://' + target + '/' : knownSite(target) ? target : '');
     if (!home) return false;
     const host = new URL(home).host;
     let win = siteWindows.get(host);

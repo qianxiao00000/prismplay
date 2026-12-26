@@ -49,6 +49,7 @@ const prismApi = {
     diagnose: () => ipcRenderer.invoke('app:diagnose'),
     getVersion: () => ipcRenderer.invoke('app:getVersion') as Promise<string>,
     openSite: (target: string) => ipcRenderer.invoke('app:openSite', target),
+    searchSite:(host:string,term:string,refresh:boolean)=>ipcRenderer.invoke('app:searchSite',host,term,refresh),
     vidHubTitles: () => ipcRenderer.invoke('app:vidHubTitles'),
     directory: (refresh: boolean) => ipcRenderer.invoke('app:directory', refresh),
     getDataDir: () => ipcRenderer.invoke('app:getDataDir') as Promise<string>,
@@ -241,6 +242,7 @@ const prismApi = {
 
   // 外部播放器（PotPlayer / MPV / VLC）
   cinema: {
+    bounds:(rect:number[])=>ipcRenderer.send('cinema:bounds',rect),
     onStatus: (cb:(status:import('./shared/types').CinemaStatus)=>void) => {
       const listener=(_event:Electron.IpcRendererEvent,status:Parameters<typeof cb>[0])=>cb(status);
       ipcRenderer.on('cinema:status',listener);

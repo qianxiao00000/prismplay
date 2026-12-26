@@ -45,7 +45,10 @@ mp.add_forced_key_binding('SPACE','temporary-speed',function(e)
     elseif e.event=='press' then mp.commandv('cycle','pause') end
 end,{complex=true})
 mp.add_key_binding('MBTN_LEFT','pause-click',function() mp.commandv('cycle','pause') end)
-mp.add_key_binding('MBTN_LEFT_DBL','full-click',function() mp.commandv('cycle','fullscreen') end)
+mp.add_key_binding('MBTN_LEFT_DBL','full-click',function()
+    if num('wid',-1)>0 then mp.commandv('script-message','prism-fullscreen')
+    else mp.commandv('cycle','fullscreen') end
+end)
 mp.add_key_binding('WHEEL_UP','louder',function() mp.command('osd-auto add volume 3') end)
 mp.add_key_binding('WHEEL_DOWN','quieter',function() mp.command('osd-auto add volume -3') end)
 
@@ -68,7 +71,10 @@ mp.register_event('file-loaded',function()
         local fps=num('container-fps',0)
         local filter
         if width<1 or height<1 then return end
-        if opts.processing=='motion' and sdr and width<=1280 and height<=720 and fps>0 and fps<=30 then
+        if opts.processing=='rife' and sdr and width<=1920 and height<=1080 and fps>0 and fps<=30 then
+            local script=os.getenv('PRISM_AI'):gsub('\\','/')..'/prism.vpy'
+            filter='vapoursynth=file=%'..#script..'%'..script..':buffered-frames=4:concurrent-frames=2'
+        elseif opts.processing=='motion' and sdr and width<=1280 and height<=720 and fps>0 and fps<=30 then
             filter='lavfi=[format=yuv420p,minterpolate=fps=48:mi_mode=mci:me=ds:search_param=8]'
         elseif get('hwdec-current')=='d3d11va' and sdr then
             if opts.processing=='super' and width<=1920 and height<=1080 then
@@ -79,11 +85,22 @@ mp.register_event('file-loaded',function()
         end
         if not filter then mp.osd_message('当前片源或解码模式不适用，保留原画',2);return end
         enhanced=true
-        if not mp.commandv('vf','add','@prismfx:'..filter) then reset_filter();return end
+        local resume=opts.processing=='rife' and not mp.get_property_bool('pause')
+        if resume then mp.set_property_bool('pause',true) end
+        if not mp.commandv('vf','add','@prismfx:'..filter) then
+            if resume then mp.set_property_bool('pause',false) end
+            reset_filter();return
+        end
+        if resume then
+            mp.osd_message('正在启动 RIFE 插帧…',4)
+            mp.add_timeout(0.18,function() mp.set_property_bool('pause',false) end)
+        end
         local last=num('frame-drop-count',0)
+        local warmup=opts.processing=='rife' and 4 or 1
         mp.add_periodic_timer(3,function()
             local now=num('frame-drop-count',0)
-            if enhanced and (now-last>15 or math.abs(num('avsync',0))>0.45) then reset_filter() end
+            if warmup>0 then warmup=warmup-1;last=now;return end
+            if enhanced and not mp.get_property_bool('seeking') and (now-last>15 or math.abs(num('avsync',0))>0.45) then reset_filter() end
             last=now
         end)
     end)

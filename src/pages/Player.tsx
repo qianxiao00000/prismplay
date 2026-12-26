@@ -792,9 +792,27 @@ export const Player: React.FC = () => {
     setNativeStatus(status);
   }),[]);
   const [nativeOpen,setNativeOpen] = useState(false);
+  const [nativePanel,setNativePanel]=useState(false);
+  const videoArea=useRef<HTMLDivElement>(null);
+  const bar=useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(()=>{
+    const area=videoArea.current, controls=bar.current;
+    if(!nativeOpen||!area||!controls)return;
+    const sync=()=>{
+      const bounds=area.getBoundingClientRect();
+      const bottom=controls.getBoundingClientRect().top-10;
+      const rect=[bounds.left,bounds.top,bounds.width-(nativePanel?Math.max(400,bounds.width*.02+392):0),bottom-bounds.top];
+      window.prismApi?.cinema.bounds(rect.map(x=>Math.max(0,Math.round(x*devicePixelRatio))));
+    };
+    const observer=new ResizeObserver(sync);
+    observer.observe(area);observer.observe(controls);
+    window.addEventListener('resize',sync);
+    sync();
+    return ()=>{observer.disconnect();window.removeEventListener('resize',sync)};
+  },[nativeOpen,nativePanel]);
   const [override,setOverride] = useState<'web'|'native'|null>(null);
   const [hdrUrl,setHdrUrl]=useState('');
-  const nativeWanted = override ? override === 'native' : settings.cinemaEngine === 'native' ||
+  const nativeWanted = override ? override === 'native' : settings.cinemaEngine === 'native' || (settings.cinemaMotion==='rife' && settings.cinemaEngine!=='web') ||
     (settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast' &&
     (hdrUrl === currentEpisode?.url || /2160|4k|dolby|dovi|\bdv\b|hdr|hevc|h265|h\.265|\.mkv/i.test([activePlayback?.title,currentEpisode?.url,currentEpisode?.specs?.join(' ')].join(' '))));
   const progressWriter = useRef(saveProgressNow);
@@ -1941,7 +1959,9 @@ export const Player: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if(nativeOpen){
-        if((e.target as HTMLElement)?.closest('input,select,button,textarea'))return;
+        if((e.target as HTMLElement)?.closest('input,select,textarea'))return;
+        if(e.key==='Escape'){void window.prismApi?.cinema.control('exit');return}
+        if(e.key==='Tab'){e.preventDefault();void window.prismApi?.cinema.control('stats');return}
         const action:Record<string,string>={' ':'toggle',ArrowRight:'forward',ArrowLeft:'back',f:'fullscreen'};
         if(action[e.key]){e.preventDefault();void window.prismApi?.cinema.control(action[e.key])}
         return;
@@ -2249,21 +2269,24 @@ export const Player: React.FC = () => {
 
   return (
     <div className="flex-1 flex h-full overflow-hidden bg-black relative">
-      {nativeOpen && <div className="absolute inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-[#0b0d12] text-white">
-        <img alt="" className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none object-center" src={activePlayback.backdropUrl || activePlayback.poster || undefined}/>
+      {nativeOpen && <div ref={videoArea} className="absolute inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-[#0b0d12] text-white">
+        {!nativeStatus?.embedded && <><img alt="" className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none object-center" src={activePlayback.backdropUrl || activePlayback.poster || undefined}/>
         <div className="relative text-center px-10">
-          <p className="text-sky-300 text-sm mb-4">{nativeStatus?.video||'MPV · 原画窗口'}</p>
+          <p className="text-sky-300 text-sm mb-4">{nativeStatus?.video||'MPV · 原画播放'}</p>
           <h1 className="text-4xl font-bold mb-4">{activePlayback.title}</h1>
-          <p className="text-zinc-300">{!nativeStatus?'正在打开独立播放窗口…':nativeStatus.buffering?'正在缓冲…':nativeStatus.paused?'已暂停':'正在独立窗口播放'}</p>
+          <p className="text-zinc-300">{!nativeStatus?'正在启动原画播放…':nativeStatus.buffering?'正在缓冲…':nativeStatus.paused?'已暂停':'正在独立窗口播放'}</p>
         </div>
-        <div className="player-glass flex flex-wrap items-center justify-center gap-2">
+        </>}
+        <div ref={bar} className="player-glass flex flex-wrap items-center justify-center gap-2">
+          <button onClick={()=>{if(nativeStatus)progressWriter.current(nativeStatus.time,nativeStatus.duration);navigate(-1)}} className="text-sm px-3 py-2 text-sky-200">← 返回</button>
+          {nativeStatus?.rife && <span className="text-sm text-sky-200">RIFE · {Math.round(nativeStatus.outputFps||nativeStatus.fps*2)} fps</span>}
           {nativeStatus && <div className="w-full flex items-center gap-4 text-xs tabular-nums text-slate-200 pt-1">
             <span>{formatDuration(nativeStatus.time)}</span>
             <CinemaTimeline status={nativeStatus}/>
             <span>{nativeStatus.duration>0?formatDuration(nativeStatus.duration):'--:--'}</span>
             <span className="text-sky-200">已预读 {Math.floor(nativeStatus.ahead)} 秒</span>
           </div>}
-          {nativeStatus && <CinemaPanel status={nativeStatus}/>}
+          {nativeStatus && <CinemaPanel status={nativeStatus} onPanel={setNativePanel}/>}
           {nextEpisode && nativeStatus && <button className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>{progressWriter.current(nativeStatus.time,nativeStatus.duration);resumeTimeRef.current=0;setEpisodeIndex(i=>i+1)}}>下一集</button>}
           {Object.entries({back:'后退 5 秒',toggle:nativeStatus?.paused?'继续播放':'暂停',forward:'前进 5 秒',audio:'切换音轨',subtitle:'切换字幕',fullscreen:'全屏'}).map(([action,label]) =>
             <button key={action} disabled={!nativeStatus} className="rounded-lg disabled:opacity-40 hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>void window.prismApi?.cinema.control(action)}>{label}</button>)}

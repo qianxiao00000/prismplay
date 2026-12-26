@@ -1,3 +1,4 @@
+import { createSurface } from './libmpv';
 import { cachePlan, cinemaCommand, presets } from './cinemaPolicy';
 import { app, BrowserWindow } from 'electron';
 import { spawn } from 'child_process';
@@ -14,13 +15,23 @@ let transport: ((action:string)=>void) | undefined;
 export function controlCinema(action:string){ transport?.(action); }
 export function closeCinema(){ current?.(); }
 
+let viewport:number[]|undefined;
+let resizeHost:((rect:number[])=>void)|undefined;
+export function setCinemaBounds(rect:number[]){
+  if(!Array.isArray(rect)||rect.length!==4||!rect.every(n=>Number.isFinite(n)&&n>=0&&n<=32768))return;
+  viewport=rect.map(Math.round);
+  resizeHost?.(viewport);
+}
 export function playCinema(parent:BrowserWindow, url:string, title:string, start:number, settings:AppSettings) {
   const file = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname,'..','..','release'),'player','mpv.exe');
   if (!fs.existsSync(file)) throw Error('未找到 MPV 组件');
   const input = url.startsWith('file:') ? fileURLToPath(url) : url;
   if (!/^https?:\/\//i.test(input) && !path.isAbsolute(input)) throw Error('不支持的地址');
   closeCinema();
-  // Let MPV own its swap chain. Chromium can cover a child HWND even when audio plays.
+  const host=path.join(path.dirname(file),'libmpv-2.dll');
+  const useSurface=!!parent.getNativeWindowHandle && !settings.cinemaStandalone && fs.existsSync(host);
+  const ai=path.join(path.dirname(file),'ai');
+  const rife=settings.cinemaPreset!=='eco' && settings.cinemaMotion==='rife' && fs.existsSync(path.join(ai,'prism.vpy'));
   const pipe = '\\\\.\\pipe\\prism-' + randomUUID();
   let diskPath='';
   if(settings.cinemaDisk){
@@ -38,7 +49,7 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
   const [brightness,contrast,saturation,sharpen]=presets[preset]||presets.original;
   const script=app.isPackaged?path.join(process.resourcesPath,'player','prism.lua'):path.resolve(__dirname,'../../electron/player/prism.lua');
   const motion=preset!=='eco' && settings.cinemaMotion==='motion';
-  const rtx=!motion && preset!=='eco' && settings.hardwareAcceleration &&
+  const rtx=!rife && !motion && preset!=='eco' && settings.hardwareAcceleration &&
     (settings.cinemaRtx==='super'||(settings.cinemaRtx==='hdr'&&!settings.cinemaSdr))?settings.cinemaRtx:'off';
   const osc = [
     'layout=floating','icon_style=fluent','floatingwidth=760','floatingalpha=38',
@@ -46,7 +57,7 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
     'seekbarstyle=knob','seekrangestyle=line','seekrangealpha=100','timetotal=yes',
     'hidetimeout=2400','fadein=yes','fadeduration=180','sub_margins=yes','greenandgrumpy=yes'
   ].map(option=>'osc-'+option).join(',');
-  const processing=motion?'motion':rtx;
+  const processing=rife?'rife':motion?'motion':rtx;
   const args = ['--no-config','--vo=gpu-next,gpu,direct3d','--osc=yes','--geometry=80%x80%','--script-opts='+osc+',prism-processing='+processing,'--title=PrismPlay  ·  ${media-title}',
     '--input-ipc-server='+pipe,'--force-media-title='+title,'--cache=yes',
     '--demuxer-max-bytes='+memory+'MiB','--demuxer-readahead-secs='+plan.seconds,'--cache-secs='+plan.seconds,
@@ -68,18 +79,45 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
   if (settings.cinemaAudio==='night') args.push('--af=lavfi=[acompressor=threshold=0.08:ratio=5:makeup=2]');
   if (settings.cinemaAudio==='voice') args.push('--af=lavfi=[equalizer=f=2000:t=q:w=1:g=4,alimiter=limit=0.95]');
   if (Number.isFinite(start) && start>1) args.push('--start='+start.toFixed(2));
-  const child = spawn(file,[...args,'--',input],{windowsHide:true,stdio:'ignore'});
+  const launchArgs=[...args,'--',input];
+  const env={...process.env};
+  if(rife){
+    const vs=path.join(ai,'Lib','site-packages','vapoursynth');
+    const key=Object.keys(env).find(k=>k.toLowerCase()==='path')||'Path';
+    env[key]=[ai,vs,env[key]].join(path.delimiter);
+    env.VSSCRIPT_PATH=path.join(vs,'vsscript.dll');
+    env.PRISM_AI=ai;
+    env.PYTHONDONTWRITEBYTECODE='1';
+  }
+  let surface:ReturnType<typeof createSurface>|undefined;
+  if(useSurface){
+    try{
+      surface=createSurface(parent.getNativeWindowHandle(),host,args,rife?ai:undefined);
+      resizeHost=surface.resize;
+      if(viewport)resizeHost(viewport);
+    }catch(err){console.warn('原画模式切换到独立播放器',err)}
+  }
+  const embedded=!!surface;
+  const child=surface?undefined:spawn(file,launchArgs,{windowsHide:true,env,stdio:'ignore'});
+  let loaded=false;
   let channel:Socket|undefined, closed=false, time=start, duration=0, ready=false;
   let diskActive=false;
   const send = (...command:unknown[]) => {
     if (channel?.writable) channel.write(JSON.stringify({command})+'\n');
   };
   const commands = new Map<string,unknown[]>([
-    ['toggle',['cycle','pause']], ['back',['seek',-5,'relative+exact']],
+    ['exit',['quit']],['stats',['script-binding','prism/diagnostics']],['toggle',['cycle','pause']], ['back',['seek',-5,'relative+exact']],
     ['forward',['seek',5,'relative+exact']], ['audio',['cycle','aid']],
     ['subtitle',['cycle','sid']], ['fullscreen',['cycle','fullscreen']]
   ]);
   transport = action => {
+    if(embedded && action==='exit' && parent.isFullScreen()){
+      parent.setFullScreen(false);return;
+    }
+    if(embedded && action==='fullscreen'){
+      parent.setFullScreen(!parent.isFullScreen());
+      return;
+    }
     const command = commands.get(action) || cinemaCommand(action);
     if(command) send(...command);
   };
@@ -97,7 +135,7 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
       if(outputLost===24){error='视频输出中断';finish()}
     };
     const info:Record<string,any>={};
-    const observe=['video-bitrate','audio-bitrate','cache-speed','video-format','hwdec-current','container-fps',
+    const observe=['estimated-vf-fps','vf','video-bitrate','audio-bitrate','cache-speed','video-format','hwdec-current','container-fps',
       'frame-drop-count','track-list','brightness','contrast','saturation','sharpen','volume'];
     let ticks=0;
     const statusTimer=setInterval(()=>{
@@ -117,7 +155,8 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
         const tracks=(info['track-list']||[]).filter((t:any)=>['audio','sub'].includes(t.type))
           .map((t:any)=>({id:t.id,type:t.type,selected:!!t.selected,label:[t.lang,t.title,t.codec].filter(Boolean).join(' · ')||String(t.id)}));
         const video=info['video-out-params'];
-        parent.webContents?.send('cinema:status',{time,duration,paused,buffering,ahead,target:plan.seconds,
+        parent.webContents?.send('cinema:status',{embedded,outputFps:info['estimated-vf-fps']||0,
+          rife:rife && info['estimated-vf-fps']>info['container-fps']*1.65 && !!info.vf?.some((f:any)=>f.name==='vapoursynth'&&f.enabled!==false),time,duration,paused,buffering,ahead,target:plan.seconds,
           disk:diskActive,speed,tracks,decoder:info['hwdec-current']||'软件解码',fps:info['container-fps']||0,drops:info['frame-drop-count']||0,
           video:[video?.w && video.w+'×'+video.h,info['video-format'],video?.gamma,video?.primaries].filter(Boolean).join(' · '),
           brightness:info.brightness||0,contrast:info.contrast||0,saturation:info.saturation||0,
@@ -133,14 +172,15 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
       clearTimeout(noVideo);
       parent.off('closed',finish);
       channel?.destroy();
-      if(child.exitCode===null && !child.killed) child.kill();
-      if(current===finish){current=undefined;transport=undefined;}
+      if(child && child.exitCode===null && !child.killed) child.kill();
+      surface?.close();
+      if(current===finish){current=undefined;transport=undefined;resizeHost=undefined;}
       resolve({time,duration,ready,ended,error});
     };
     current=finish;
     parent.once('closed',finish);
-    child.once('error',()=>{error='播放器启动失败';finish()});
-    child.once('close',code=>{if(code && !error)error='解码或网络异常';finish()});
+    child?.once('error',()=>{error='播放器启动失败';finish()});
+    child?.once('close',code=>{if(code && !error)error='解码或网络异常';finish()});
     const attach=()=>{
       if(closed)return;
       const socket=connect(pipe,()=>{
@@ -157,21 +197,34 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
         if(diskPath)send('observe_property',8,'demuxer-cache-state');
         send('define-section','prism',
           ['RIGHT seek 5 relative+exact','LEFT seek -5 relative+exact','Shift+RIGHT seek 30 relative+exact',
-           'Shift+LEFT seek -30 relative+exact','F11 cycle fullscreen','ESC quit','TAB script-binding prism/diagnostics',
+           'Shift+LEFT seek -30 relative+exact',embedded?'F11 script-message prism-fullscreen':'F11 cycle fullscreen',embedded?'ESC script-message prism-exit':'ESC quit','TAB script-binding prism/diagnostics',
            'b show-text "Cache: ${demuxer-cache-duration} s"','Ctrl+j cycle secondary-sid',
            'Ctrl+LEFT sub-seek -1','Ctrl+RIGHT sub-seek 1'].join('\n'),'force');
         send('enable-section','prism');
+        if(embedded&&!loaded){
+          loaded=true;
+          send('loadfile',input,'replace');
+        }
       });
       socket.on('error',()=>{});
-      socket.once('close',()=>{if(!closed)setTimeout(attach,250)});
+      socket.once('close',()=>{
+        if(closed)return;
+        if(embedded && loaded && channel===socket){finish();return}
+        setTimeout(attach,250);
+      });
       let tail='';
       socket.setEncoding('utf8');
       socket.on('data',part=>{
         const rows=(tail+part).split('\n');
         tail=rows.pop()||'';
         for(const row of rows){
+          if(closed)return;
           try{
             const event=JSON.parse(row);
+            if(embedded && event.event==='client-message' && event.args?.[0]==='prism-exit')transport?.('exit');
+            if(event.event==='client-message' && event.args?.[0]==='prism-fullscreen' && embedded){
+              parent.setFullScreen(!parent.isFullScreen());
+            }
             if(event.event==='end-file'){
               ended=event.reason==='eof';
               if(event.reason==='error'){
@@ -179,6 +232,7 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
                 error=/403|401|denied/i.test(msg)?'链接已过期或无权访问':/network|loading|open|http/i.test(msg)?'读取失败，请检查网络或更换线路':'无法解码此视频';
               }
             }
+            if(embedded && event.event==='end-file' && event.reason!=='redirect'){finish();return}
             if(event.event!=='property-change')continue;
             if(observe.includes(event.name)||event.name==='video-out-params')info[event.name]=event.data;
             if(event.name==='video-out-params')haveOutput=Boolean(event.data?.w && event.data?.h);

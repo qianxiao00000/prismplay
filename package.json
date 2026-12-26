@@ -1,6 +1,6 @@
 {
   "name": "prismplay",
-  "version": "3.0.1",
+  "version": "3.1.1",
   "description": "PrismPlay（棱镜）- 个人云盘 / Alist (WebDAV) + TMDB 影院海报墙与 4K 桌面播放器",
   "private": true,
   "author": "PrismPlay Contributors",
@@ -11,7 +11,7 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:renderer && npm run build:electron",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "prepare:player": "node prepare-player.cjs",
+    "prepare:player": "node prepare-player.cjs && node prepare-native.cjs",
     "package:win": "npm run prepare:player && npm run build && npx electron-builder --win",
     "release:win": "npm run prepare:player && npm run build && npx electron-builder --win --publish always"
   },
@@ -22,6 +22,7 @@
     "electron-updater": "^6.3.9",
     "ffmpeg-static": "^5.2.0",
     "hls.js": "^1.5.18",
+    "koffi": "3.5.1",
     "lucide-react": "^0.469.0",
     "opencc-js": "^1.0.5",
     "react": "^18.3.1",
@@ -56,11 +57,27 @@
       "package.json"
     ],
     "asarUnpack": [
-      "node_modules/ffmpeg-static/**/*"
+      "node_modules/ffmpeg-static/**/*",
+      "node_modules/@koromix/koffi-win32-x64/**/*",
+      "node_modules/koffi/**/*"
     ],
     "extraResources": [
-      { "from": "electron/player/prism.lua", "to": "player/prism.lua" },
-      { "from": "release/player", "to": "player", "filter": ["mpv.exe", "*.dll", "*.txt", "doc/**/*", "LICENSE*"] },
+      {
+        "from": "electron/player/prism.lua",
+        "to": "player/prism.lua"
+      },
+      {
+        "from": "release/player",
+        "to": "player",
+        "filter": [
+          "mpv.exe",
+          "ai/**/*",
+          "*.dll",
+          "*.txt",
+          "doc/**/*",
+          "LICENSE*"
+        ]
+      },
       {
         "from": "build/icon.png",
         "to": "icon.png"

@@ -223,7 +223,8 @@ export interface AppSettings {
   autoSkipIntroOutro: boolean;
   quarkStartMode?: 'original' | 'fast';
   cinemaEngine?: 'auto' | 'native' | 'web';
-  cinemaMotion?: 'off' | 'display' | 'motion';
+  cinemaMotion?: 'off' | 'display' | 'motion' | 'rife';
+  cinemaStandalone?: boolean;
   cinemaAudio?: 'normal' | 'night' | 'voice';
   theme?: 'ice'|'night'|'graphite'|'oled';
   reduceMotion?: boolean;
@@ -612,6 +613,7 @@ export interface ProxyStreamStats {
 }
 
 export interface CinemaStatus {
+  embedded:boolean; outputFps:number; rife:boolean;
   time:number; duration:number; paused:boolean; buffering:boolean; ahead:number;
   disk:boolean; target:number; speed:number; video:string; decoder:string; fps:number; drops:number;
   brightness:number; contrast:number; saturation:number; sharpen:number; volume:number;

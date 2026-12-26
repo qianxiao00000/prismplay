@@ -61,7 +61,7 @@ export const SystemSettingsTab: React.FC = () => {
               检查更新
             </button>
 
-            {updateState.status === 'available' && (
+            {(updateState.status === 'available' || (updateState.status==='error' && updateState.version)) && (
               <button
                 onClick={() => void window.prismApi?.updater.download()}
                 className="h-8 px-3.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs font-medium text-white flex items-center gap-1.5"
@@ -82,7 +82,7 @@ export const SystemSettingsTab: React.FC = () => {
             )}
 
             <button
-              onClick={() => void window.prismApi?.updater.openReleases(updateState.downloadUrl)}
+              onClick={() => void window.prismApi?.updater.openReleases()}
               className="h-8 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 flex items-center gap-1"
             >
               <ExternalLink className="w-3.5 h-3.5" />

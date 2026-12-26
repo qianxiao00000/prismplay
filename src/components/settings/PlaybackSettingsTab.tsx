@@ -26,7 +26,7 @@ export const PlaybackSettingsTab: React.FC = () => {
           {([
             ['cinemaEngine','播放内核','auto',[['auto','自动 · 4K / HDR / MKV 用 MPV'],['native','MPV 原画窗口'],['web','网页内核']]],
             ['cinemaRtx','NVIDIA 视频增强 · 实验','off',[['off','关闭'],['super','RTX 视频超分 · 1080p 及以下'],['hdr','RTX True HDR · 需要 HDR 屏幕']]],
-            ['cinemaMotion','MPV 补帧','off',[['off','原始帧率'],['display','GPU 显示同步插值'],['motion','运动估计 48 fps · 低分辨率实验']]],
+            ['cinemaMotion','MPV 补帧','off',[['off','原始帧率'],['rife','RIFE AI · 2 倍帧率'],['display','GPU 显示同步插值'],['motion','运动估计 48 fps · 低分辨率实验']]],
             ['cinemaAudio','MPV 声音','normal',[['normal','原声'],['voice','对白增强'],['night','夜间压缩']]],
             ['cinemaPreset','画面预设','original',[['original','原画'],['cinema','影院'],['bright','鲜艳'],['anime','动漫'],['eco','节能 · 关闭补帧']]],
             ['cinemaPlan','预读策略','auto',[['auto','自动 · 根据码率与下载速度调整'],['lite','节省流量 · 30 秒'],['balanced','均衡 · 120 秒'],['smooth','流畅 · 300 秒'],['uhd','4K 原盘 · 600 秒'],['custom','自定义']]],
@@ -46,10 +46,10 @@ export const PlaybackSettingsTab: React.FC = () => {
         </div>}
         <div className="flex flex-wrap gap-5 text-xs">
           <label><input type="checkbox" checked={settings.cinemaNext!==false} onChange={e=>void updateSettings({cinemaNext:e.target.checked})}/> 自动预热并连播下一集</label>
-          {([['cinemaDisk','使用临时磁盘缓存'],['cinemaBorder','显示系统窗口边框'],['cinemaSdr','HDR 映射到 SDR'],['cinemaDeband','去色带'],['cinemaSharpen','锐化']] as const).map(([key,label])=>
+          {([['cinemaStandalone','使用独立 MPV 窗口'],['cinemaDisk','使用临时磁盘缓存'],['cinemaBorder','显示系统窗口边框'],['cinemaSdr','HDR 映射到 SDR'],['cinemaDeband','去色带'],['cinemaSharpen','锐化']] as const).map(([key,label])=>
             <label key={key}><input className="mr-2 accent-sky-400" type="checkbox" checked={!!settings[key]} onChange={e=>void updateSettings({[key]:e.target.checked})}/>{label}</label>)}
         </div>
-        <p className="text-xs leading-6 text-zinc-400">预读时长受码率和容量限制。磁盘模式持续写入视频，请预留足够空间。Tab 查看统计，长按空格临时倍速。设置下次播放生效。4K 建议使用原帧率或显示同步。RTX 增强需要开启硬解，不能与运动估计同时使用。运动估计仅用于 720p 及以下低帧率 SDR，处理过慢时回到原帧率。HDR 映射适合普通 SDR 显示器。</p>
+        <p className="text-xs leading-6 text-zinc-400">RIFE 使用 Vulkan，适用于 1080p 及以下、30 fps 以内的 SDR 片源。与 RTX 增强互斥。预读时长受码率和容量限制。磁盘模式持续写入视频，请预留足够空间。Tab 查看统计，长按空格临时倍速。设置下次播放生效。4K 建议使用原帧率或显示同步。RTX 增强需要开启硬解，不能与运动估计同时使用。运动估计仅用于 720p 及以下低帧率 SDR，处理过慢时回到原帧率。HDR 映射适合普通 SDR 显示器。</p>
         <div className="divide-y divide-white/[0.06]">
           <label className="py-3 flex items-center justify-between cursor-pointer">
             <div>

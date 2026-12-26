@@ -56,6 +56,7 @@ export interface PrismApi {
     diagnose: () => Promise<Array<{name:string;route:string;ms:number;status:string}>>;
     getVersion: () => Promise<string>;
     openSite: (target: string) => Promise<boolean>;
+    searchSite:(host:string,term:string,refresh:boolean)=>Promise<import('@shared/sites').SiteResult>;
     vidHubTitles: () => Promise<Array<{ id: string; title: string; poster:string; category:string }>>;
     directory: (refresh: boolean) => Promise<import('../../electron/shared/sites').DirectoryResult>;
     getDataDir: () => Promise<string>;
@@ -189,6 +190,7 @@ export interface PrismApi {
     getProxyStats: () => Promise<ProxyStreamStats>;
   };
   cinema: {
+    bounds:(rect:number[])=>void;
     onStatus: (cb:(status:import('@shared/types').CinemaStatus)=>void)=>()=>void;
     control: (action:string) => Promise<void>;
     play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number;ended:boolean;error?:string}>;

@@ -29,8 +29,8 @@ server.listen(0,'127.0.0.1',async()=>{
     const parent=new (require('events').EventEmitter)();
     let status;
     parent.webContents={isDestroyed:()=>false,send:(name,data)=>{if(name==='cinema:status')status=data}};
-    const playback=cinema.playCinema(parent,'http://127.0.0.1:'+server.address().port+'/video.mp4','PrismPlay test',0,{hardwareAcceleration:true,cinemaRtx:process.argv.includes('--rtx')?'super':'off',cinemaDisk:process.argv.includes('--disk')});
-    await delay(4500);
+    const playback=cinema.playCinema(parent,'http://127.0.0.1:'+server.address().port+'/video.mp4','PrismPlay test',0,{hardwareAcceleration:true,cinemaMotion:process.argv.includes('--rife')?'rife':'off',cinemaRtx:process.argv.includes('--rtx')?'super':'off',cinemaDisk:process.argv.includes('--disk')});
+    await delay(process.argv.includes('--rife')?13500:4500);
     socket=net.connect(pipe);
     let tail='',id=0;
     const pending=new Map();
@@ -45,6 +45,10 @@ server.listen(0,'127.0.0.1',async()=>{
       socket.write(JSON.stringify({command,request_id:id})+'\n');
     });
     const get=k=>command('get_property',k);
+    if(process.argv.includes('--rife')){
+      console.log('RIFE',status?.rife,status?.outputFps,'fps; drops',status?.drops,'sync',await get('avsync'));
+      assert.ok(status?.rife && Math.abs(status.outputFps-48)<1);
+    }
     await command('set_property','pause',true);
     console.log('VO configured',await get('vo-configured'),(await get('video-out-params')).w);
     assert.equal(await get('border'),false);
@@ -63,7 +67,7 @@ server.listen(0,'127.0.0.1',async()=>{
     const start=await get('time-pos'),before=requests;
     console.log('Renderer',await get('current-vo'),'Buffered',ahead,'Start',start);
     for(let i=1;i<=3;i++){
-      await command('keypress','RIGHT');await delay(500);
+      await command('keypress','RIGHT');await delay(process.argv.includes('--rife')?2000:500);
       const t=await get('time-pos');
       console.log('After seek',i,t,'new requests',requests-before);
       assert.ok(Math.abs(t-start-i*5)<0.3);

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sites, type DirectoryResult } from '../../electron/shared/sites';
+import {SourceHub} from '@/components/SourceHub';
 import { SubscriptionShelf } from '@/components/Subscriptions';
 
 function VidHubShelf({ query }: { query: string }) {
@@ -674,12 +675,12 @@ export const Search: React.FC = () => {
       {/* 结果滚动区 */}
       <div className="flex-1 overflow-y-auto px-[var(--edge)] py-6">
         {catalogError && (activeTab==='all'||activeTab==='catalog') && <button className="block mx-auto text-sm text-amber-300 mb-4" onClick={()=>retryCatalog(x=>x+1)}>资源库读取失败 · 单独重试</button>}
-        {activeTab==='all' && query && <SourceMatches library={libraryResults} feeds={feeds} catalog={catalogResults} online={onlineItems}/>}
+        {(activeTab==='all'||activeTab==='sites') && urlQuery && <SourceHub key={urlQuery} term={urlQuery} onlySites={activeTab==='sites'} library={libraryResults} feeds={feeds} catalog={catalogResults} online={onlineItems}/>}
         <div hidden={activeTab!=='all' && activeTab!=='feeds'}>
           <SubscriptionShelf key={urlQuery} query={urlQuery} onRows={setFeeds}/>
         </div>
-        {(!query || activeTab === 'sites') && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
-        {(!query || activeTab==='sites') && window.prismApi?.app.directory && <Directory query={query} />}
+        {!query && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
+        {!query && window.prismApi?.app.directory && <Directory query={query} />}
         {!query ? (
           <p className="text-center text-xs text-zinc-400 my-5">本地 {libraryItems.length} 部 · 资源库 {groupedCatalog.length.toLocaleString()} 条 · 网站结果在独立窗口打开</p>
         ) : (
@@ -1059,30 +1060,3 @@ export const Search: React.FC = () => {
     </div>
   );
 };
-
-type MatchRow={title:string;id:string;year?:string|number};
-function SourceMatches({library,feeds,catalog,online}:{library:MatchRow[];feeds:import('../../electron/services/subscriptions').SubscriptionResult[];catalog:MatchRow[];online:MatchRow[]}){
-  const groups=new Map<string,{title:string;year:string;targets:Map<string,string>}>();
-  const add=(title:string,year:string,label:string,id:string)=>{
-    const key=normalizeChinese(title).replace(/\s+/g,'');
-    if(!key)return;
-    const entry=groups.get(key+':'+year)||{title,year,targets:new Map<string,string>()};
-    if(!entry.targets.has(label))entry.targets.set(label,id);
-    groups.set(key+':'+year,entry);
-  };
-  library.forEach(x=>add(x.title,String(x.year||''),'媒体库','library-'+x.id));
-  feeds.forEach(r=>r.films.forEach(x=>add(x.title,x.year||'','订阅点播','feed-'+x.title.toLowerCase().replace(/\s+/g,'')+':'+x.year)));
-  catalog.slice(0,18).forEach(x=>add(x.title,String(x.year||''),'资源库','catalog-'+x.id));
-  online.slice(0,20).forEach(x=>add(x.title,'','网盘','online-'+x.id));
-  const rows=[...groups.values()].filter(x=>x.targets.size>1);
-  if(!rows.length)return null;
-  return <section className="mx-auto max-w-6xl mb-5"><h2 className="text-sm font-semibold mb-2">多来源匹配</h2>
-    {rows.slice(0,8).map(x=><div key={x.title+x.year} className="flex items-center flex-wrap gap-3 py-2 border-b border-white/10 text-sm">
-      <strong>{x.title}</strong><span className="text-zinc-400 mr-auto">{x.year}</span>
-      {[...x.targets].map(([label,id])=><button className="text-sky-300" key={label} onClick={()=>{
-        const node=document.getElementById(id);
-        if(node instanceof HTMLDetailsElement)node.open=true;
-        node?.scrollIntoView({block:'center'});node?.animate([{backgroundColor:'#38bdf83b'},{backgroundColor:'transparent'}],700);
-      }}>{label} ↓</button>)}</div>)}
-  </section>
-}

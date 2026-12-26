@@ -14,7 +14,7 @@ export const UpdateBanner: React.FC = () => {
   if (
     isMiniMode ||
     dismissUpdateBanner ||
-    !['available', 'downloading', 'downloaded'].includes(updateState.status)
+    !['available', 'downloading', 'downloaded','error'].includes(updateState.status) || !updateState.version
   ) {
     return null;
   }
@@ -25,7 +25,7 @@ export const UpdateBanner: React.FC = () => {
         <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-zinc-100 font-medium">
-            <span>发现新版本 v{updateState.version}</span>
+            <span>{updateState.status==='error'?updateState.message:'发现新版本 v'+updateState.version}</span>
             {updateState.status === 'downloading' && (
               <span className="text-sky-300 tabular-nums">
                 下载中 {updateState.percent ?? 0}%{' '}
@@ -54,14 +54,14 @@ export const UpdateBanner: React.FC = () => {
           </div>
         )}
 
-        {updateState.status === 'available' && (
+        {(updateState.status === 'available'||updateState.status==='error') && (
           <>
             <button
               onClick={() => void window.prismApi?.updater.download()}
               className="px-3 py-1 rounded-full bg-sky-500 hover:bg-sky-400 text-white font-medium flex items-center gap-1.5 transition-colors shadow-sm"
             >
               <Download className="w-3 h-3" />
-              立即更新
+              {updateState.status==='error'?'重试下载':'立即更新'}
             </button>
             {updateState.downloadUrl && (
               <button
