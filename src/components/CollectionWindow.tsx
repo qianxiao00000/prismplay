@@ -26,8 +26,8 @@ export function CollectionWindow({count,layout,zoom,children}:{
     const queue=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(measure)};
     const observer=new ResizeObserver(queue);
     observer.observe(root);observer.observe(el);
-    root.addEventListener('scroll',queue,{passive:true});measure();
-    return ()=>{observer.disconnect();cancelAnimationFrame(frame);root.removeEventListener('scroll',queue)};
+    root.addEventListener('scroll',measure,{passive:true});measure();
+    return ()=>{observer.disconnect();cancelAnimationFrame(frame);root.removeEventListener('scroll',measure)};
   },[layout,zoom,count]);
   const virtual=count>100 && range.start<count;
   return <div ref={grid} className="collection-items" data-layout={layout}

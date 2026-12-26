@@ -235,7 +235,7 @@ export const Search: React.FC = () => {
     void (async () => {
       try {
         setCatalogError(false);
-        void window.prismApi!.cloud.getAccountStatuses().then(setAccounts).catch(()=>{});
+        void window.prismApi!.cloud.getAccountStatuses().then(acc=>{if(acc)setAccounts(acc)}).catch(()=>{});
         const cached=await window.prismApi!.resources.getCatalog();
         if (cached && cached.items.length > 0) {
           setCatalog(cached);

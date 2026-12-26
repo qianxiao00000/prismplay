@@ -286,11 +286,17 @@ export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
     const root=page.current;
     if(!root||!loaded)return;
     const restore=Number(sessionStorage.getItem('prism-scroll'))||0;
-    root.scrollTop=restore;
+    // The first layout pass only contains the initial cards. Restore after the
+    // measured virtual spacers are committed, before listening for user scroll.
+    const frame=requestAnimationFrame(()=>{
+      root.scrollTop=restore;
+      root.dispatchEvent(new Event('scroll'));
+      root.addEventListener('scroll',save);
+    });
     const save=()=>sessionStorage.setItem('prism-scroll',String(root.scrollTop));
     const wheel=(e:WheelEvent)=>{if(e.ctrlKey){e.preventDefault();setZoom(z=>Math.max(120,Math.min(300,z-Math.sign(e.deltaY)*10)))}};
-    root.addEventListener('scroll',save);root.addEventListener('wheel',wheel,{passive:false});
-    return ()=>{root.removeEventListener('scroll',save);root.removeEventListener('wheel',wheel)};
+    root.addEventListener('wheel',wheel,{passive:false});
+    return ()=>{cancelAnimationFrame(frame);root.removeEventListener('scroll',save);root.removeEventListener('wheel',wheel)};
   },[loaded]);
   const preferred=new Set(libraryItems.filter(m=>history.slice(0,15).some(h=>h.mediaKey===m.id)).flatMap(m=>m.genres||[]));
   const filteredLibraryItems = useMemo(
