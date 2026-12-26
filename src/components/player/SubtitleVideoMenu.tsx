@@ -119,7 +119,7 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
   if (!open) return null;
 
   return (
-    <div className="absolute right-4 bottom-20 w-84 sm:w-96 rounded-2xl glass-panel shadow-glass z-[85] overflow-hidden text-xs">
+    <div className="quality-drawer absolute right-6 bottom-[112px] w-96 max-w-[94%] rounded-2xl glass-panel shadow-glass z-[85] overflow-hidden text-xs">
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.08]">
         <div className="flex items-center gap-1">
           {[

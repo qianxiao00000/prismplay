@@ -1,22 +1,24 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Bookmark, Clock, FileSpreadsheet, Film, FolderOpen, Search, Settings } from 'lucide-react';
+import { House, PanelLeft, Layers, Bookmark, Clock, FileSpreadsheet, Film, FolderOpen, Search, Settings } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 
 const PRIMARY_ITEMS = [
-  { path: '/', label: '海报墙', icon: Film },
+  { path: '/', label: '首页', icon: House },
+  { path: '/library', label: '媒体库', icon: Film },
   { path: '/files', label: '云盘', icon: FolderOpen },
   { path: '/discover', label: '资源库', icon: FileSpreadsheet },
   { path: '/search', label: '搜索', icon: Search },
 ];
 
 const PERSONAL_ITEMS = [
-  { path: '/settings?tab=feeds', label: '片源', icon: FileSpreadsheet },
+  { path: '/settings?tab=feeds', label: '片源中心', icon: Layers },
   { path: '/favorites', label: '收藏', icon: Bookmark },
   { path: '/history', label: '历史', icon: Clock },
 ];
 
 export const Sidebar: React.FC = () => {
+  const [compact, setCompact] = React.useState(()=>localStorage.getItem('prism-nav')==='small');
   const location = useLocation();
   const navigate = useNavigate();
   const { isMiniMode, alistStatus } = useApp();
@@ -59,8 +61,11 @@ export const Sidebar: React.FC = () => {
   const alistStarting = alistStatus?.state === 'starting';
 
   return (
-    <aside className="w-[72px] shrink-0 flex flex-col items-center justify-between py-3.5 bg-[#0F1117]/95 border-r border-white/[0.06] select-none">
+    <aside data-compact={compact} className="prism-nav w-[72px] shrink-0 flex flex-col items-center justify-between py-3.5 bg-[#0F1117]/95 border-r border-white/[0.06] select-none">
       <div className="flex flex-col items-center gap-1.5 w-full">
+        <button title="折叠或展开导航" aria-label="折叠或展开导航" aria-pressed={compact}
+          onClick={()=>{localStorage.setItem('prism-nav',compact?'wide':'small');setCompact(!compact)}}
+          className="nav-switch"><PanelLeft size={17}/><span>导航</span></button>
         {PRIMARY_ITEMS.map(renderBtn)}
 
         <div className="w-8 h-px bg-white/[0.07] my-2" />
@@ -70,7 +75,7 @@ export const Sidebar: React.FC = () => {
 
       {/* 底部：Alist 运行状态微灯 + 设置 */}
       <div className="flex flex-col items-center gap-2 w-full">
-        <button
+        <button data-status
           onClick={() => navigate('/settings')}
           title={alistStatus?.message || '点击配置本机 Alist 服务'}
           className="w-12 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] flex flex-col items-center gap-1 transition-colors"

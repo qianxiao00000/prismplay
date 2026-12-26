@@ -120,11 +120,11 @@ export const SpotlightSearchModal: React.FC<SpotlightSearchModalProps> = ({ open
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl bg-[#131620]/96 border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.75)] overflow-hidden flex flex-col max-h-[74vh]"
+        className="w-full max-w-2xl rounded-2xl bg-[#121722]/95 backdrop-blur-2xl border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.75)] overflow-hidden flex flex-col max-h-[74vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 顶部输入条 */}
-        <div className="px-4 h-13 py-3 border-b border-white/[0.08] flex items-center gap-3">
+        <div className="px-5 h-16 py-3 border-b border-white/[0.08] flex items-center gap-3">
           <Search className="w-4.5 h-4.5 text-sky-400 shrink-0" />
           <input
             ref={inputRef}

@@ -54,7 +54,16 @@ function getTitleIndexLetter(title: string): string {
   return '#';
 }
 
-export const Home: React.FC = () => {
+import { extractAmbientColor as heroColor } from '@/utils/colorExtract';
+import { LayoutGrid, List, Maximize2 } from 'lucide-react';
+
+export const Home: React.FC<{library?:boolean}> = ({library=false}) => {
+  const [layout,setLayout] = useState(()=>localStorage.getItem('prism-layout') || 'grid');
+  const [ambient,setAmbient] = useState('32,65,98');
+  const [paused,pause] = useState(false);
+  const [definition,setDefinition]=useState('');
+  const [year,setYear]=useState('');
+  const [rated,setRated]=useState(false);
   const navigate = useNavigate();
   const {
     sources,
@@ -130,12 +139,12 @@ export const Home: React.FC = () => {
   }, [heroIdx, heroItems.length]);
 
   useEffect(() => {
-    if (heroItems.length <= 1) return;
+    if (library || paused || heroItems.length <= 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const timer = window.setInterval(() => {
       setHeroIdx((prev) => (prev + 1) % heroItems.length);
     }, 8000);
     return () => window.clearInterval(timer);
-  }, [heroItems.length]);
+  }, [heroItems.length,library,paused]);
 
   const unmatchedCount = useMemo(
     () => libraryItems.filter((i) => !i.matched || !i.posterUrl).length,
@@ -211,6 +220,9 @@ export const Home: React.FC = () => {
 
   const filteredGroups = useMemo(() => {
     const list = mergedGroups.filter(({ primary, versions }) => {
+      if(year && String(primary.year)!==year)return false;
+      if(rated && (primary.rating||0)<8)return false;
+      if(definition && !versions.some(v=>v.specs.some(s=>s.toUpperCase().includes(definition))))return false;
       if (
         driveFilter !== 'all' &&
         !versions.some((v) => detectLibraryItemDrive(v).key === driveFilter)
@@ -239,7 +251,7 @@ export const Home: React.FC = () => {
       return (b.primary.addedAt || 0) - (a.primary.addedAt || 0);
     });
   }, [
-    mergedGroups,
+    mergedGroups,year,rated,definition,
     driveFilter,
     typeFilter,
     watchFilter,
@@ -348,7 +360,13 @@ export const Home: React.FC = () => {
   }, [history, libraryItems]);
 
   const activeHero = heroItems[heroIdx] || null;
-  const isEmptyApp = webdavSources.length === 0 && libraryItems.length === 0;
+  useEffect(()=>{
+    if(library || !activeHero)return;
+    let valid=true;
+    void heroColor(activeHero.backdropUrl || activeHero.posterUrl,activeHero.title).then(rgb=>{if(valid)setAmbient(rgb)});
+    return ()=>{valid=false};
+  },[activeHero,library]);
+  const isEmptyApp = libraryItems.length === 0 && !history.length;
 
   const handleToggleCardSelect = (idx: number, itemId: string, shiftKey: boolean) => {
     setSelectedIds((prev) => {
@@ -432,23 +450,25 @@ export const Home: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0C0D11]">
-      {isEmptyApp ? (
-        <div className="px-6 py-6 space-y-8">
+    <div className="prism-page flex-1 overflow-y-auto bg-[#0C0D11]">
+      {isEmptyApp && !library ? (
+        <div>
           <EmptyOnboarding />
-          <HomeRecommendations />
+          <div className="prism-content"><HomeRecommendations /></div>
         </div>
       ) : (
         <div className="pb-12">
           {/* 1. 影院级 Hero 精选大图横幅 */}
-          {activeHero && (
-            <section className="relative w-full h-[clamp(345px,50vh,530px)] overflow-hidden select-none">
+          {!library && activeHero && (
+            <section className="feature-screen" onMouseEnter={()=>pause(true)} onMouseLeave={()=>pause(false)}
+              onFocus={()=>pause(true)} onBlur={()=>pause(false)} style={{'--ambient':ambient} as React.CSSProperties}>
               <img
                 key={activeHero.id}
                 src={activeHero.backdropUrl || activeHero.posterUrl}
                 alt={activeHero.title}
                 className="w-full h-full object-cover object-center scale-[1.01] transition-opacity duration-700"
               />
+              <div className="feature-light" />
               {/* 多层影院暗角渐变，无缝融入深曜石背景 */}
               <div className="absolute inset-0 bg-gradient-to-r from-[#0C0D11] via-[#0C0D11]/72 to-transparent" />
               <div className="absolute inset-0 bg-gradient-to-t from-[#0C0D11] via-[#0C0D11]/25 to-transparent" />
@@ -496,7 +516,7 @@ export const Home: React.FC = () => {
                     立即播放
                   </button>
                   <button
-                    onClick={() => openLibraryDetail(activeHero)}
+                    onClick={() => openLibraryDetail(activeHero,mergedGroups.find(g=>g.versions.some(v=>v.id===activeHero.id))?.versions)}
                     className="h-10 px-4 rounded-full bg-white/[0.1] hover:bg-white/[0.18] backdrop-blur-md border border-white/15 text-zinc-100 text-xs font-medium flex items-center gap-1.5 transition-all"
                   >
                     <Info className="w-4 h-4" />
@@ -540,9 +560,18 @@ export const Home: React.FC = () => {
             </section>
           )}
 
-          <div className="px-7 space-y-8 mt-4">
+          <div className="prism-content">
+            {library && <header className="collection-head"><div><h1>媒体库</h1><p>{filteredGroups.length} 部作品 · {libraryItems.length} 个版本</p></div>
+              <div className="view-choices">
+                <select aria-label="画质" value={definition} onChange={e=>setDefinition(e.target.value)}><option value="">全部画质</option>{['4K','1080P','HDR','DV'].map(v=><option key={v}>{v}</option>)}</select>
+                <select aria-label="年份" value={year} onChange={e=>setYear(e.target.value)}><option value="">全部年份</option>{[...new Set(libraryItems.map(v=>v.year).filter(Boolean))].sort().reverse().map(v=><option key={v}>{v}</option>)}</select>
+                <button aria-pressed={rated} onClick={()=>setRated(!rated)}>★ 8 分以上</button>
+                {([['grid','海报',LayoutGrid],['large','大屏',Maximize2],['list','列表',List]] as const).map(([id,name,Icon])=>
+                  <button key={id} title={name} aria-label={name} aria-pressed={layout===id} onClick={()=>{setLayout(id);localStorage.setItem('prism-layout',id)}}><Icon size={17}/></button>)}
+              </div>
+            </header>}
             {/* 2. 继续观看（无记录时自动隐藏，不占空位） */}
-            {enrichedHistory.length > 0 && (
+            {!library && enrichedHistory.length > 0 && (
               <section>
                 <div className="flex items-center justify-between mb-3.5">
                   <div className="flex items-center gap-2">
@@ -569,11 +598,28 @@ export const Home: React.FC = () => {
               </section>
             )}
 
-            {/* 2.5 私藏必看 113 部精选推荐（支持一键播放 / 一键导入网盘 / 搜全网） */}
-            <HomeRecommendations />
-
-            {/* 3. 吸顶精简筛选工具栏 + 影院海报墙 */}
-            <section className="space-y-4">
+            {!library && <>
+              {(['最新入库','电影','剧集','动漫'] as const).map((name,idx)=>{
+                const rows=mergedGroups.filter(({primary:m})=>idx===0 || (idx===3 ? m.genres?.some(g=>/动画|动漫/.test(g)) : m.mediaType===(idx===1?'movie':'tv')))
+                  .sort(({primary:a},{primary:b})=>idx===0?b.addedAt-a.addedAt:(b.rating||0)-(a.rating||0)).slice(0,16);
+                if(!rows.length || (idx>0 && mergedGroups.length<6))return null;
+                return <section key={name}><div className="shelf-top"><h2>{name}</h2>
+                  <button onClick={()=>navigate('/library')}>浏览媒体库 <ChevronRight size={16}/></button></div>
+                  <div className="film-rail">{rows.map(({primary:m,versions})=>
+                    <article key={m.id}>
+                      <button className="film-art" onClick={()=>openLibraryDetail(m,versions)}>
+                        {m.posterUrl?<img loading="lazy" src={m.posterUrl} alt={m.title}/>:<span>{m.title}</span>}
+                        {!!m.rating && <small>★ {m.rating.toFixed(1)}</small>}
+                        {!!m.specs.length && <em>{m.specs.slice(0,2).join(' · ')}</em>}
+                      </button>
+                      <button className="film-start" aria-label={'播放'+m.title} onClick={()=>handlePlayHero(m)}><Play size={17} fill="currentColor"/></button>
+                      <button className="film-label" onClick={()=>openLibraryDetail(m,versions)}>{m.title}</button>
+                      <p>{[m.year,m.genres?.[0],versions.length>1?versions.length+' 个版本':''].filter(Boolean).join(' · ')}</p>
+                    </article>)}</div></section>
+              })}
+              <HomeRecommendations />
+            </>}
+            {library && <section className="space-y-4">
               <div className="sticky top-0 z-20 -mx-7 px-7 py-3 bg-[#0C0D11]/90 backdrop-blur-xl border-b border-white/[0.05] space-y-2.5">
                 {/* 云盘切换胶囊行（清晰区分夸克网盘 / 百度网盘等资源） */}
                 {driveGroups.length > 0 && (
@@ -609,7 +655,7 @@ export const Home: React.FC = () => {
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   {/* 左侧：分类胶囊 + 横向滚动题材 */}
-                <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1 basis-[460px]">
                   <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06] shrink-0">
                     {(
                       [
@@ -802,7 +848,7 @@ export const Home: React.FC = () => {
 
               {/* 海报网格（同片多版本已自动合并，支持已看角标与多选管理） */}
               {filteredGroups.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-5">
+                <div className="collection-items" data-layout={layout}>
                   {filteredGroups.map(({ primary: item, versions }, cardIdx) => {
                     const drive = detectLibraryItemDrive(item);
                     const isSelected = manageMode && selectedIds.has(item.id);
@@ -924,6 +970,7 @@ export const Home: React.FC = () => {
                         </div>
                       </div>
 
+                      {layout==='list' && <span className="list-info">{[item.specs.join(' · '),drive.label,versions.length+' 个版本',item.rating ? '★ '+item.rating.toFixed(1) : ''].filter(Boolean).join('　')}</span>}
                       <div className="mt-2.5 px-0.5">
                         <div className="text-[13px] font-medium text-zinc-100 truncate group-hover:text-sky-300 transition-colors">
                           {item.title}
@@ -957,6 +1004,7 @@ export const Home: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => {
+                          setDefinition('');setRated(false);setYear('');
                           setDriveFilter('all');
                           setTypeFilter('all');
                           setWatchFilter('all');
@@ -978,7 +1026,7 @@ export const Home: React.FC = () => {
                   </div>
                 </div>
               )}
-            </section>
+            </section>}
           </div>
         </div>
       )}

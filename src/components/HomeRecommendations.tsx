@@ -342,7 +342,7 @@ export const HomeRecommendations: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 flex-wrap">
           <Sparkles className="w-4 h-4 text-amber-400" />
-          <h2 className="text-sm font-semibold text-zinc-100">私藏必看推荐</h2>
+          <h2 className="text-sm font-semibold text-zinc-100">精选片单</h2>
           <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-[10px] font-medium text-amber-200 tabular-nums">
             {counts.total} 部精选
           </span>
@@ -477,10 +477,10 @@ export const HomeRecommendations: React.FC = () => {
                     : `点击前往全站搜索《${rec.title}》`
                 }
                 className={`group flex flex-col text-left cursor-pointer focus:outline-none ${
-                  expanded ? '' : 'w-[144px] shrink-0'
+                  expanded ? '' : 'w-[var(--tile)] shrink-0'
                 }`}
               >
-                <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-amber-400/50 transition-all duration-200 group-hover:-translate-y-1">
+                <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-sky-300/50 transition-all duration-200 group-hover:-translate-y-1">
                   {posterUrl ? (
                     <img
                       src={posterUrl}

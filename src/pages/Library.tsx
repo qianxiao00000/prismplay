@@ -111,7 +111,7 @@ export const Library: React.FC<{ mode: 'favorites' | 'history' }> = ({ mode }) =
   const count = isFav ? favorites.length : history.length;
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+    <div className="saved-screen flex-1 overflow-y-auto px-[var(--edge)] py-9 space-y-7">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           {isFav ? (
@@ -165,7 +165,7 @@ export const Library: React.FC<{ mode: 'favorites' | 'history' }> = ({ mode }) =
           {isFav ? '收藏夹空空如也，在详情页或播放页点击爱心即可收藏' : '暂无观看历史记录'}
         </div>
       ) : isFav ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(164px,1fr))] gap-x-5 gap-y-7">
           {favorites.map((fav) => (
             <div key={fav.mediaKey} className="group relative flex flex-col">
               <button

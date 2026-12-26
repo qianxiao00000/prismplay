@@ -242,6 +242,7 @@ const prismApi = {
   // 外部播放器（PotPlayer / MPV / VLC）
   cinema: {
     play: (url:string,title:string,start:number) => ipcRenderer.invoke('cinema:play',url,title,start),
+    control: (action:string) => ipcRenderer.invoke('cinema:control',action),
     close: () => ipcRenderer.invoke('cinema:close')
   },
   externalPlayer: {

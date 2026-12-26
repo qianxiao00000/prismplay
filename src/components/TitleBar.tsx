@@ -88,7 +88,7 @@ export const TitleBar: React.FC<{ onOpenSpotlight?: () => void }> = ({ onOpenSpo
   const isPlayerPage = location.pathname === '/player';
 
   return (
-    <header className="app-drag h-12 shrink-0 flex items-center justify-between px-3.5 bg-[#0C0D11]/92 backdrop-blur-2xl border-b border-white/[0.06] z-40">
+    <header className="app-drag h-14 shrink-0 flex items-center justify-between px-3.5 bg-[#0C0D11]/92 backdrop-blur-2xl border-b border-white/[0.06] z-40">
       {/* 左侧品牌 */}
       <div className="app-no-drag flex items-center gap-2.5 min-w-[164px]">
         <button
@@ -108,9 +108,9 @@ export const TitleBar: React.FC<{ onOpenSpotlight?: () => void }> = ({ onOpenSpo
       </div>
 
       {/* 中间：极简居中胶囊搜索框（Ctrl+K） */}
-      <div className="app-no-drag flex-1 max-w-md mx-4">
+      <div className="app-no-drag flex-1 max-w-lg mx-4">
         <div ref={searchWrapRef} className="relative">
-          <div className="flex items-center h-8 px-3 rounded-full bg-white/[0.045] hover:bg-white/[0.075] focus-within:bg-white/[0.09] border border-white/[0.07] focus-within:border-sky-400/45 transition-all">
+          <div className="flex items-center h-9 px-3 rounded-xl bg-white/[0.045] hover:bg-white/[0.075] focus-within:bg-white/[0.09] border border-white/[0.07] focus-within:border-sky-400/45 transition-all">
             <Search className="w-3.5 h-3.5 text-zinc-400 mr-2 shrink-0" />
             <input
               ref={inputRef}

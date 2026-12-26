@@ -11,7 +11,7 @@ import {
   storeService,
 } from '../services/storeService';
 import { sourceManager } from '../services/sourceManager';
-import { playCinema, closeCinema } from '../services/cinema';
+import { playCinema, closeCinema, controlCinema } from '../services/cinema';
 import { net } from 'electron';
 import { readFeed } from '../services/subscriptions';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
@@ -132,6 +132,9 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     const parent = controls.getWindow();
     if (!parent || parent.webContents !== event.sender) throw Error('无效窗口');
     return playCinema(parent, url, title, start, storeService.getSettings());
+  });
+  ipcMain.handle('cinema:control', (event, action:string) => {
+    if (controls.getWindow()?.webContents === event.sender) controlCinema(action);
   });
   ipcMain.handle('cinema:close', event => {
     if (controls.getWindow()?.webContents === event.sender) closeCinema();

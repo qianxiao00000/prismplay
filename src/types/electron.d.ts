@@ -189,6 +189,7 @@ export interface PrismApi {
     getProxyStats: () => Promise<ProxyStreamStats>;
   };
   cinema: {
+    control: (action:string) => Promise<void>;
     play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number}>;
     close: () => Promise<void>;
   };

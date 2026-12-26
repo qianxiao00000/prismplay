@@ -328,6 +328,16 @@ export const Search: React.FC = () => {
     });
   }, [libraryItems, query]);
 
+  const groupedLibrary = useMemo(()=>{
+    const map=new Map<string, typeof libraryResults>();
+    for(const item of libraryResults){
+      const id=item.tmdbId ? item.mediaType+':'+item.tmdbId : 'single:'+item.id;
+      const versions=map.get(id)||[];
+      versions.push(item);
+      map.set(id,versions);
+    }
+    return Array.from(map.values());
+  },[libraryResults]);
   const libraryNormIndex = useMemo(() => {
     const map = new Map<string, LibraryItemWithEpisodes>();
     for (const item of libraryItems) {
@@ -455,13 +465,13 @@ export const Search: React.FC = () => {
     return variants.find((v) => accounts[v.provider]?.loggedIn) || variants[0];
   };
 
-  const totalHits = libraryResults.length + catalogResults.length + onlineItems.length;
+
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[#0C0D11]">
+    <div className="search-screen flex-1 flex flex-col min-h-0 overflow-hidden bg-[#0C0D11]">
       {/* 顶部聚合搜索头 */}
-      <div className="shrink-0 px-7 pt-5 pb-4 border-b border-white/[0.06] bg-[#0F1117]/90 space-y-3">
-        <div className="max-w-4xl mx-auto space-y-2.5">
+      <div className="shrink-0 px-[var(--edge)] pt-6 pb-4 border-b border-white/[0.06] bg-[#0F1117]/90 space-y-3">
+        <div className="max-w-6xl mx-auto space-y-4">
           <div className="flex items-center gap-2">
             <div className="flex-1 flex items-center h-11 px-4 rounded-2xl cinema-card focus-within:border-sky-400/60 transition-colors">
               <SearchIcon className="w-4 h-4 text-zinc-400 mr-3 shrink-0" />
@@ -586,8 +596,8 @@ export const Search: React.FC = () => {
                 {(
                   [
                     { id: 'all', label: '综合' }, { id:'sites',label:'网站' },
-                    { id: 'library', label: `我的海报墙 ${libraryResults.length}` },
-                    { id: 'catalog', label: `免费资源库 ${catalogResults.length}` },
+                    { id: 'library', label: `媒体库 ${groupedLibrary.length}` },
+                    { id: 'catalog', label: `资源库 ${catalogResults.length}` },
                     {
                       id: 'online',
                       label: onlineSearching
@@ -660,7 +670,7 @@ export const Search: React.FC = () => {
       </div>
 
       {/* 结果滚动区 */}
-      <div className="flex-1 overflow-y-auto px-7 py-5">
+      <div className="flex-1 overflow-y-auto px-[var(--edge)] py-6">
         {activeTab === 'all' && <SubscriptionShelf key={urlQuery} query={urlQuery} />}
         {(!query || activeTab === 'sites') && window.prismApi?.app.vidHubTitles && <VidHubShelf query={query} />}
         {(!query || activeTab==='sites') && window.prismApi?.app.directory && <Directory query={query} />}
@@ -675,19 +685,19 @@ export const Search: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      我的海报墙（已入库 · 点击即播）
+                      媒体库
                       <span className="text-xs font-normal text-zinc-500">
-                        {libraryResults.length} 部
+                        {groupedLibrary.length} 部
                       </span>
                     </h2>
                   </div>
 
                   {libraryResults.length > 0 ? (
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                      {libraryResults.map((item) => (
+                      {groupedLibrary.map(([item,...others]) => (
                         <button
                           key={item.id}
-                          onClick={() => openLibraryDetail(item)}
+                          onClick={() => openLibraryDetail(item,[item,...others])}
                           className="group flex flex-col text-left focus:outline-none"
                         >
                           <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden cinema-card group-hover:border-emerald-400/50 transition-all group-hover:-translate-y-1">
@@ -711,6 +721,7 @@ export const Search: React.FC = () => {
                                 <Play className="w-4 h-4 fill-zinc-950 ml-0.5" />
                               </div>
                             </div>
+                            {others.length>0 && <span className="absolute bottom-2 left-2 rounded bg-black/80 text-xs px-2 py-1">{others.length+1} 个版本</span>}
                             {item.rating && item.rating > 0 ? (
                               <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/65 text-[10px] font-semibold text-amber-300 flex items-center gap-0.5">
                                 <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />

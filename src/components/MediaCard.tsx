@@ -19,7 +19,7 @@ export const ContinueWatchCard: React.FC<{
   return (
     <button
       onClick={() => onResume(item)}
-      className="group w-72 shrink-0 rounded-2xl overflow-hidden cinema-card hover:border-sky-400/40 text-left transition-all duration-200 hover:-translate-y-0.5"
+      className="group w-[clamp(268px,24vw,400px)] shrink-0 rounded-2xl overflow-hidden cinema-card hover:border-sky-400/40 text-left transition-all duration-200 hover:-translate-y-0.5"
     >
       <div className="relative aspect-video bg-zinc-900 overflow-hidden">
         {thumb ? (

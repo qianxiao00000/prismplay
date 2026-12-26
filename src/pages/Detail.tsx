@@ -200,9 +200,9 @@ export const Detail: React.FC = () => {
       : 0;
 
   return (
-    <div className="flex-1 overflow-y-auto relative bg-[#0C0D11]">
+    <div className="detail-screen flex-1 overflow-y-auto relative bg-[#0C0D11]">
       {/* 全出血宽幅剧照头图 + 氛围光晕 */}
-      <div className="relative w-full min-h-[380px]">
+      <div className="detail-stage w-full">
         {displayBackdrop ? (
           <img
             src={displayBackdrop}
@@ -220,7 +220,7 @@ export const Detail: React.FC = () => {
         <div className="absolute inset-0 bg-gradient-to-t from-[#0C0D11] via-[#0C0D11]/75 to-[#0C0D11]/25" />
         <div className="absolute inset-0 bg-gradient-to-r from-[#0C0D11]/90 via-[#0C0D11]/45 to-transparent" />
 
-        <div className="relative z-10 px-7 pt-5 pb-8 max-w-6xl mx-auto">
+        <div className="relative z-10 px-[var(--edge)] pt-6 pb-12 max-w-[1550px] mx-auto">
           <button
             onClick={() => navigate(-1)}
             className="h-8 px-3 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/10 text-xs text-zinc-200 inline-flex items-center gap-1.5 mb-6 transition-colors"
@@ -229,9 +229,9 @@ export const Detail: React.FC = () => {
             返回
           </button>
 
-          <div className="flex flex-col md:flex-row gap-7 items-start">
+          <div className="flex gap-6 lg:gap-10 items-center mt-5">
             {/* 左侧高清海报 */}
-            <div className="w-44 md:w-52 shrink-0 aspect-[2/3] rounded-2xl overflow-hidden cinema-card shadow-2xl">
+            <div className="w-[clamp(142px,18vw,285px)] shrink-0 aspect-[2/3] rounded-2xl overflow-hidden cinema-card shadow-2xl">
               {displayPoster ? (
                 <img
                   src={displayPoster}
@@ -246,7 +246,7 @@ export const Detail: React.FC = () => {
             </div>
 
             {/* 右侧影片元数据与主操作 */}
-            <div className="flex-1 min-w-0 pt-1">
+            <div className="detail-copy flex-1 min-w-0 pt-1">
               <div className="flex flex-wrap items-center gap-2 mb-2.5">
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${driveBadge.badgeClass}`}
@@ -288,12 +288,12 @@ export const Detail: React.FC = () => {
                 {selectedDetailMedia.title}
               </h1>
 
-              <p className="text-xs md:text-[13px] text-zinc-300/90 leading-relaxed mt-3.5 max-w-3xl">
+              <p className="synopsis text-xs md:text-[13px] text-zinc-300/90 leading-relaxed mt-3.5 max-w-3xl">
                 {displayOverview}
               </p>
 
               {/* 主次分明的操作按钮组 */}
-              <div className="flex flex-wrap items-center gap-2.5 mt-6">
+              <div className="detail-actions flex flex-wrap items-center gap-2.5 mt-6">
                 <button
                   onClick={() =>
                     handlePlayEpisode(
@@ -348,7 +348,7 @@ export const Detail: React.FC = () => {
       </div>
 
       {/* 下半区：分季选集网格 + 演职员横滑列表 */}
-      <div className="px-7 pb-12 max-w-6xl mx-auto space-y-8">
+      <div className="px-[var(--edge)] pb-14 max-w-[1550px] mx-auto space-y-10">
         {/* 分季与选集 */}
         {allEpisodes.length > 0 && (
           <section className="space-y-4">
@@ -400,7 +400,7 @@ export const Detail: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div className="episode-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4">
               {displayedEpisodes.map(({ ep, realIdx }) => {
                 const isCurrent = historyRecord?.episodeIndex === realIdx;
                 const isWatched = watchedSet.has(realIdx);
@@ -416,6 +416,7 @@ export const Detail: React.FC = () => {
                         : 'cinema-card hover:border-white/20'
                     }`}
                   >
+                    {ep.stillUrl && <img alt="" src={ep.stillUrl} loading="lazy" onError={e=>e.currentTarget.style.display='none'}/>}
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">

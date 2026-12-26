@@ -2209,8 +2209,17 @@ export const Player: React.FC = () => {
   return (
     <div className="flex-1 flex h-full overflow-hidden bg-black relative">
       {nativeOpen && <div className="absolute inset-0 z-[100] flex flex-col items-center justify-center gap-5 bg-[#0b0d12] text-white">
-        <strong>{activePlayback.title}</strong><span className="text-zinc-400">MPV 原画播放 · 方向键快进快退 5 秒 · B 查看预读 · 关闭窗口返回</span>
-        <button className="rounded-lg bg-sky-500/20 px-4 py-2" onClick={()=>{setNativeOpen(false);setOverride('web')}}>切回网页内核</button>
+        <img alt="" className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none" src={activePlayback.backdropUrl || activePlayback.poster || undefined}/>
+        <div className="relative text-center px-10">
+          <p className="text-sky-300 text-sm mb-4">MPV · 原画窗口</p>
+          <h1 className="text-4xl font-bold mb-4">{activePlayback.title}</h1>
+          <p className="text-zinc-300">视频在独立窗口播放，按 B 查看缓冲进度</p>
+        </div>
+        <div className="player-glass flex flex-wrap items-center justify-center gap-2">
+          {Object.entries({back:'后退 5 秒',toggle:'播放 / 暂停',forward:'前进 5 秒',audio:'切换音轨',subtitle:'切换字幕',fullscreen:'全屏'}).map(([action,label]) =>
+            <button key={action} className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>void window.prismApi?.cinema.control(action)}>{label}</button>)}
+          <button className="rounded-lg bg-sky-500/20 px-4 py-2 text-sm text-sky-200" onClick={()=>{setNativeOpen(false);setOverride('web')}}>切回网页内核</button>
+        </div>
       </div>}
       {transcript && <aside className="absolute inset-y-0 right-0 z-[100] w-80 max-w-full bg-zinc-950/95 text-zinc-200 p-4 overflow-y-auto">
         <div className="sticky top-0 bg-zinc-950 pb-3">
@@ -2581,6 +2590,9 @@ export const Player: React.FC = () => {
         {/* 原生统一影院播放控制栏（高对比发光进度条 + 倍速/字幕/音轨/全屏） */}
         {!isMiniMode && (
           <PlayerControlBar
+            videoRef={artRef}
+            sourceKey={resolvedPlayUrl}
+            timelineOffset={useTranscode ? transcodeStartSec : 0}
             visible={controlsVisible}
             isPlaying={isPlaying}
             currentTime={currentTime}
@@ -2818,11 +2830,7 @@ export const Player: React.FC = () => {
       {/* 右侧可折叠「线路与选集」面板（全屏时以悬浮抽屉覆盖右侧，不挤压画面） */}
       {!isMiniMode && showSidePanel && (
         <div
-          className={
-            isFullscreen
-              ? 'fixed right-0 top-0 bottom-0 z-40 shadow-2xl'
-              : 'shrink-0 h-full'
-          }
+          className="episode-drawer"
           onClick={(e) => e.stopPropagation()}
         >
           <SourceEpisodePanel

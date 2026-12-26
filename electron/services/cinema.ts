@@ -8,6 +8,8 @@ import { fileURLToPath } from 'url';
 import type { AppSettings } from '../shared/types';
 
 let current: (()=>void) | undefined;
+let transport: ((action:string)=>void) | undefined;
+export function controlCinema(action:string){ transport?.(action); }
 export function closeCinema(){ current?.(); }
 
 export function playCinema(parent:BrowserWindow, url:string, title:string, start:number, settings:AppSettings) {
@@ -39,6 +41,15 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
   const send = (...command:unknown[]) => {
     if (channel?.writable) channel.write(JSON.stringify({command})+'\n');
   };
+  const commands = new Map<string,unknown[]>([
+    ['toggle',['cycle','pause']], ['back',['seek',-5,'relative+exact']],
+    ['forward',['seek',5,'relative+exact']], ['audio',['cycle','aid']],
+    ['subtitle',['cycle','sid']], ['fullscreen',['cycle','fullscreen']]
+  ]);
+  transport = action => {
+    const command = commands.get(action);
+    if(command) send(...command);
+  };
   // Bind exact seeks so nearby frames can be served from the demuxer's cache.
   return new Promise<{time:number;duration:number;ready:boolean}>(resolve=>{
     let noVideo: NodeJS.Timeout | undefined;
@@ -52,7 +63,7 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
       parent.off('closed',finish);
       channel?.destroy();
       if(child.exitCode===null && !child.killed) child.kill();
-      if(current===finish)current=undefined;
+      if(current===finish){current=undefined;transport=undefined;}
       resolve({time,duration,ready});
     };
     current=finish;

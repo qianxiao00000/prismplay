@@ -40,6 +40,9 @@ const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 export interface PlayerControlBarProps {
   visible: boolean;
   isPlaying: boolean;
+  videoRef: React.RefObject<{video:HTMLVideoElement}>;
+  sourceKey: string;
+  timelineOffset: number;
   currentTime: number;
   duration: number;
   bufferedSec: number;
@@ -118,7 +121,7 @@ const ASPECT_LABELS: Record<MediaPreference['aspectRatio'], string> = {
 export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   visible,
   isPlaying,
-  currentTime,
+  currentTime, videoRef, sourceKey, timelineOffset,
   duration,
   bufferedSec,
   volumePercent,
@@ -178,6 +181,28 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   onSelectAudioTrack,
   onSelectFfmpegAudio,
 }) => {
+  // Sample frames already decoded by the active player. Never open a second cloud stream.
+  const previews=useRef(new Map<number,string>());
+  useEffect(()=>{
+    const cache=previews.current;
+    cache.clear();
+    const canvas=document.createElement('canvas');
+    canvas.width=176; canvas.height=99;
+    const ctx=canvas.getContext('2d');
+    const sample=()=>{
+      const video=videoRef.current?.video;
+      if(!ctx || !video || video.readyState<2 || !video.videoWidth)return;
+      const t=Math.floor((timelineOffset+video.currentTime)/5);
+      if(cache.has(t))return;
+      try{
+        ctx.drawImage(video,0,0,176,99);
+        cache.set(t,canvas.toDataURL('image/jpeg',.68));
+        if(cache.size>360) cache.delete(cache.keys().next().value!);
+      }catch{window.clearInterval(timer)}
+    };
+    const timer=window.setInterval(sample,1800);
+    return ()=>{window.clearInterval(timer);cache.clear()};
+  },[sourceKey,timelineOffset,videoRef]);
   const barRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [dragSec, setDragSec] = useState(0);
@@ -258,7 +283,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
 
   return (
     <div
-      className={`absolute bottom-0 left-0 right-0 z-[70] px-4 pt-8 pb-3.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-250 select-none ${
+      className={`player-glass transition-opacity duration-250 select-none ${
         visible ? 'opacity-100' : 'opacity-0 pointer-events-none'
       }`}
       onMouseDown={(e) => e.stopPropagation()}
@@ -771,12 +796,14 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
         {/* 悬停/拖动时间与章节预览气泡 */}
         {hoverRatio !== null && safeDuration > 0 && (() => {
           const hoverSec = hoverRatio * safeDuration;
+          const frame=previews.current.get(Math.floor(hoverSec/5));
           const hoverChap = chapters.find((c) => hoverSec >= c.startSec && hoverSec <= c.endSec);
           return (
             <div
               className="pointer-events-none absolute -top-9 -translate-x-1/2 px-2.5 py-1 rounded-lg bg-zinc-950/95 border border-white/20 text-[11px] font-mono font-semibold text-white shadow-xl tabular-nums whitespace-nowrap flex items-center gap-1.5"
-              style={{ left: `${Math.min(94, Math.max(6, hoverRatio * 100))}%` }}
+              style={{ left: `clamp(98px,${hoverRatio*100}%,calc(100% - 98px))` }}
             >
+              {frame && <img src={frame} alt="" className="absolute bottom-full mb-1 left-1/2 -translate-x-1/2 w-44 max-w-none rounded-lg"/>}
               <span>{formatDuration(hoverSec)}</span>
               {hoverChap && (
                 <span className="font-sans font-normal text-sky-300 max-w-[140px] truncate">
