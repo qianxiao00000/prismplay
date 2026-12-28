@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import Artplayer from 'artplayer';
 import Hls from 'hls.js';
+import {canPreheat,preferFast,hlsBudget} from '@shared/networkPlayback';
 import {
   Activity,
   ArrowLeft,
@@ -32,8 +33,9 @@ import {
   QuarkPlayVariant,
   RouteSpeedResult,
 } from '@/types/media';
-import { CinemaPanel, CinemaTimeline } from '@/components/player/CinemaPanel';
+import {NativeControls} from '@/components/player/NativeControls';
 import { formatDuration } from '@/utils/format';
+import {episodeIdentity,nextRoute} from '@shared/searchPolicy';
 import { alignEpisodeIndex } from '@/utils/episodeAlign';
 import { extractAmbientColor } from '@/utils/colorExtract';
 import {
@@ -302,6 +304,7 @@ export const Player: React.FC = () => {
   const nextCountdownCancelledRef = useRef(false);
   const preloadedNextUrlRef = useRef<string | null>(null);
 
+  const nativePosition=useRef<number|null>(null);
   const resumeTimeRef = useRef<number>(activePlayback?.resumeTime || 0);
   const hasAutoPickedFastestRef = useRef(false);
 
@@ -491,11 +494,37 @@ export const Player: React.FC = () => {
 
   // 用户选定的线路保持不变，测速只由手动触发。
   // 切换线路：跨源序号对齐 + 自动继承播放进度
+  const failures=useRef(new Set<string>());
+  const currentKey=activePlayback?.mediaKey+'|'+(currentEpisode?episodeIdentity(currentEpisode):'');
+  useEffect(()=>{failures.current.clear()},[currentKey,activePlayback]);
+  const speedRef=useRef(speedMap);
+  speedRef.current=speedMap;
+  const canFailover=useRef(true);
+  canFailover.current=settings.autoFailover!==false;
+  const tryBackup=(position:number)=>{
+    if(!canFailover.current||!currentRoute||!currentEpisode||routes.length<2)return false;
+    const tried=failures.current;
+    if(tried.has(currentRoute.id))return true;
+    if(tried.size>=3)return false;
+    const next=nextRoute(routes,routeIndex,currentEpisode,tried,speedRef.current);
+    if(!next)return false;
+    tried.add(currentRoute.id);
+    resumeTimeRef.current=Number.isFinite(position)&&position>0?position:resumeTimeRef.current;
+    setSlowRouteTip(null);
+    setRouteIndex(next.i);
+    setEpisodeIndex(next.j);
+    showToast('当前线路无法播放，尝试 '+routes[next.i].routeName,'warning');
+    return true;
+  };
+
   const handleSelectRoute = useCallback(
     (targetRouteIdx: number) => {
       const targetRoute = routes[targetRouteIdx];
       if (!targetRoute) return;
-      const nowTime = artRef.current?.currentTime || currentTime || 0;
+      failures.current.clear();
+      const nowTime = nativePosition.current ?? (useTranscodeRef.current
+        ? transcodeStartRef.current+(artRef.current?.video.currentTime??0)
+        : artRef.current?.currentTime ?? currentTime ?? 0);
       const alignedEpIdx = alignEpisodeIndex(currentEpisode, episodeIndex, targetRoute);
       resumeTimeRef.current = nowTime;
       setSlowRouteTip(null);
@@ -514,6 +543,7 @@ export const Player: React.FC = () => {
     (targetEpIdx: number) => {
       if (!currentRoute || !currentRoute.episodes[targetEpIdx]) return;
       saveProgressNow();
+      failures.current.clear();
       resumeTimeRef.current = 0;
       preloadedNextUrlRef.current = null;
       nextCountdownCancelledRef.current = false;
@@ -789,10 +819,12 @@ export const Player: React.FC = () => {
     }
     lastPaused.current=status.paused;
     resumeTimeRef.current=status.time;
+    nativePosition.current=status.time;
     setNativeStatus(status);
   }),[]);
   const [nativeOpen,setNativeOpen] = useState(false);
-  const [nativePanel,setNativePanel]=useState(false);
+  const [nativePanel,setNativePanel]=useState<'episodes'|'picture'|null>(null);
+  useEffect(()=>{if(!nativeOpen)setNativePanel(null)},[nativeOpen]);
   const videoArea=useRef<HTMLDivElement>(null);
   const bar=useRef<HTMLDivElement>(null);
   React.useLayoutEffect(()=>{
@@ -801,7 +833,9 @@ export const Player: React.FC = () => {
     const sync=()=>{
       const bounds=area.getBoundingClientRect();
       const bottom=controls.getBoundingClientRect().top-10;
-      const rect=[bounds.left,bounds.top,bounds.width-(nativePanel?Math.max(400,bounds.width*.02+392):0),bottom-bounds.top];
+      const drawer=controls.querySelector('.native-drawer');
+      const right=drawer?drawer.getBoundingClientRect().left-10:bounds.right;
+      const rect=[bounds.left,bounds.top,right-bounds.left,bottom-bounds.top];
       window.prismApi?.cinema.bounds(rect.map(x=>Math.max(0,Math.round(x*devicePixelRatio))));
     };
     const observer=new ResizeObserver(sync);
@@ -809,22 +843,43 @@ export const Player: React.FC = () => {
     window.addEventListener('resize',sync);
     sync();
     return ()=>{observer.disconnect();window.removeEventListener('resize',sync)};
-  },[nativeOpen,nativePanel]);
+  },[nativeOpen,nativePanel,!!nativeStatus]);
   const [override,setOverride] = useState<'web'|'native'|null>(null);
   const [hdrUrl,setHdrUrl]=useState('');
+  const fastStart=!settings.cinemaLockOriginal && preferFast(settings.quarkStartMode,!!currentEpisode?.isWebDav,currentRoute?.sourceName||'',currentEpisode?.url||'');
   const nativeWanted = override ? override === 'native' : settings.cinemaEngine === 'native' || (settings.cinemaMotion==='rife' && settings.cinemaEngine!=='web') ||
-    (settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast' &&
+    (settings.cinemaEngine !== 'web' && !fastStart &&
     (hdrUrl === currentEpisode?.url || /2160|4k|dolby|dovi|\bdv\b|hdr|hevc|h265|h\.265|\.mkv/i.test([activePlayback?.title,currentEpisode?.url,currentEpisode?.specs?.join(' ')].join(' '))));
   const progressWriter = useRef(saveProgressNow);
   progressWriter.current = saveProgressNow;
-  useEffect(()=>{
-    if(!nativeOpen || !nativeStatus || !allowNext.current || !nextEpisode || nativeStatus.duration<=120 ||
-      nativeStatus.duration-nativeStatus.time>90 || preloadedNextUrlRef.current===nextEpisode.url)return;
-    preloadedNextUrlRef.current=nextEpisode.url;
+  const warmRetry=useRef({key:'',attempts:0,after:0});
+  const preheat=useRef<(time:number,duration:number,ahead:number)=>void>(()=>{});
+  preheat.current=(time,duration,ahead)=>{
+    if(!allowNext.current || !nextEpisode || settings.cinemaPreheat===0 || nextCountdownCancelledRef.current ||
+      !canPreheat(time,duration,ahead,settings.cinemaPreheat) || !window.prismApi)return;
     const sid=nextEpisode.sourceId||currentRoute?.sourceId;
-    if(nextEpisode.isWebDav && sid)void window.prismApi?.webdav.warmUp(sid,nextEpisode.url).catch(()=>{});
-    else if(/^https?:/.test(nextEpisode.url))void window.prismApi?.sources.preloadSegment(nextEpisode.url).catch(()=>{});
-  },[nativeStatus,nativeOpen,nextEpisode,currentRoute]);
+    const url=nextEpisode.url;
+    if(!/^https?:/i.test(url))return;
+    const key=JSON.stringify([sid,url]);
+    if(preloadedNextUrlRef.current===key)return;
+    if(warmRetry.current.key!==key)warmRetry.current={key,attempts:0,after:0};
+    const retry=warmRetry.current;
+    if(retry.attempts>=2 || Date.now()<retry.after)return;
+    preloadedNextUrlRef.current=key;
+    retry.attempts++;
+    const request=nextEpisode.isWebDav && sid ? window.prismApi.webdav.warmUp(sid,url) :
+      window.prismApi.sources.preloadSegment(url);
+    void request.catch(()=>({ok:false})).then(result=>{
+      if(!result.ok && preloadedNextUrlRef.current===key && retry===warmRetry.current){
+        retry.after=Date.now()+15000;
+        preloadedNextUrlRef.current=null;
+      }
+    });
+  };
+  useEffect(()=>{
+    if(nativeOpen && nativeStatus && !nativeStatus.buffering && !nativeStatus.paused)
+      preheat.current(nativeStatus.time,nativeStatus.duration,nativeStatus.ahead);
+  },[nativeStatus,nativeOpen]);
   // 智能解析播放地址：WebDAV / MKV 自动探测音轨与内封字幕，非浏览器音频自动走内置 FFmpeg 无损直通+AAC有声转码
   useEffect(() => {
     const rawUrl = currentEpisode?.url || '';
@@ -857,14 +912,26 @@ export const Player: React.FC = () => {
       if (nativeWanted && window.prismApi?.cinema) {
         let issue='MPV 未能起播';
         checkpoint.current=Date.now();
+        nativePosition.current=null;
         setNativeStatus(null);
         setNativeOpen(true);
         setResolvedPlayUrl('');
         try {
           const target = isWebDav ? await window.prismApi.webdav.getPlayUrl(sourceId,rawUrl) : rawUrl;
           if (cancelled) return;
-          const result = await window.prismApi.cinema.play(target,activePlayback?.title || 'PrismPlay',resumeTimeRef.current);
+          const title=activePlayback?.title || 'PrismPlay';
+          let result=await window.prismApi.cinema.play(target,title,resumeTimeRef.current);
           if(cancelled)return;
+          if(result.retryable){
+            resumeTimeRef.current=result.time;
+            nativePosition.current=result.time;
+            setNativeStatus(null);
+            showToast('读取中断，正在从上次位置恢复原画播放','warning');
+            const renewed=isWebDav ? await window.prismApi.webdav.getPlayUrl(sourceId,rawUrl) : target;
+            if(cancelled)return;
+            result=await window.prismApi.cinema.play(renewed,title,result.time);
+            if(cancelled)return;
+          }
           if(result.ready && !result.error){
             progressWriter.current(result.ended && result.duration>0?result.duration:result.time,result.duration);
             if(result.ended && nextEpisode && allowNext.current){
@@ -881,6 +948,7 @@ export const Player: React.FC = () => {
           if(result.time>0)resumeTimeRef.current=result.time;
         } catch { /* retain web playback */ }
         if(cancelled)return;
+        nativePosition.current=null;
         setNativeOpen(false);
         showToast(issue+'，正在使用网页内核','warning');
       }
@@ -893,14 +961,7 @@ export const Player: React.FC = () => {
 
       const startAt = resumeTimeRef.current > 2 ? resumeTimeRef.current : 0;
 
-      // P0 夸克源优先极速流秒开：当设置开启且已绑定夸克账号时，直接优先拉取夸克官方 HLS 流畅流
-      const combinedQuarkCheck = `${currentRoute?.sourceName || ''} ${rawUrl}`.toLowerCase();
-      const looksQuark =
-        isWebDav &&
-        /^https?:\/\//i.test(rawUrl) &&
-        (combinedQuarkCheck.includes('夸克') || combinedQuarkCheck.includes('quark'));
-
-      if (looksQuark && settings.quarkStartMode === 'fast') {
+      if (fastStart) {
         try {
           setLoadingQuarkFast(true);
           const fastRes = await window.prismApi.cloud.getQuarkFastStream(rawUrl);
@@ -935,7 +996,7 @@ export const Player: React.FC = () => {
       if (cancelled) return;
 
       if (cachedProbe?.available) {
-        if (cachedProbe.dynamicRange && !nativeWanted && !override && settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast') {
+        if (cachedProbe.dynamicRange && !nativeWanted && !override && settings.cinemaEngine !== 'web' && !fastStart) {
           setHdrUrl(rawUrl);
           return;
         }
@@ -986,7 +1047,7 @@ export const Player: React.FC = () => {
         if (cancelled) return;
         const probe = await window.prismApi.ffmpeg.probe(sourceId, rawUrl);
         if (cancelled || !probe.available) return;
-        if(probe.dynamicRange && !nativeWanted && !override && settings.cinemaEngine !== 'web' && settings.quarkStartMode !== 'fast'){
+        if(probe.dynamicRange && !nativeWanted && !override && settings.cinemaEngine !== 'web' && !fastStart){
           resumeTimeRef.current=artRef.current?.video?.currentTime || startAt;
           setHdrUrl(rawUrl);
           return;
@@ -1030,13 +1091,13 @@ export const Player: React.FC = () => {
       }
     };
 
-    const launch = window.setTimeout(()=>void initStream().catch(()=>{if(!cancelled)showToast('原画加载失败，请检查网络或手动切换线路','warning')}),0);
+    const launch = window.setTimeout(()=>void initStream().catch(()=>{if(!cancelled&&!tryBackup(resumeTimeRef.current))showToast('原画加载失败，请检查网络或手动切换线路','warning')}),0);
     return () => {
       window.clearTimeout(launch);
       if(nativeWanted) void window.prismApi?.cinema?.close();
       cancelled = true;
     };
-  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, settings.quarkStartMode, sources, nativeWanted]);
+  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, fastStart, sources, nativeWanted]);
 
   // 方案 A：切换夸克官方云端极速流畅流 (m3u8) 或切回原盘直连
   const isQuarkSource = useMemo(() => {
@@ -1487,6 +1548,7 @@ export const Player: React.FC = () => {
     const streamUrl = resolvedPlayUrl;
     const isM3u8 = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.includes('m3u8');
     const isQuarkFastUrl = streamUrl.includes('/quark-hls/');
+    let hlsRetryTimer:number|undefined;
     let quarkFallbackTriggered = false;
 
     const triggerQuarkFallbackToOriginal = (reason: string) => {
@@ -1533,10 +1595,7 @@ export const Player: React.FC = () => {
             let mediaRetryCount = 0;
             const hls = new Hls({
               // 调大缓冲上限 + 快速起播 + 指数退避重试
-              maxBufferLength: 120,
-              maxMaxBufferLength: 180,
-              backBufferLength: 30,
-              maxBufferSize: 128 * 1024 * 1024,
+              ...hlsBudget(settings),
               startLevel: -1,
               enableWorker: true,
               lowLatencyMode: false,
@@ -1548,6 +1607,7 @@ export const Player: React.FC = () => {
             });
             hls.loadSource(url);
             hls.attachMedia(video);
+            hls.on(Hls.Events.FRAG_BUFFERED,()=>{networkRetryCount=0;mediaRetryCount=0;window.clearTimeout(hlsRetryTimer)});
             hls.on(Hls.Events.ERROR, (_event, data) => {
               if (!data.fatal) return;
               if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
@@ -1561,15 +1621,25 @@ export const Player: React.FC = () => {
                 }
                 if (networkRetryCount <= 4) {
                   const backoff = Math.min(6000, 600 * Math.pow(2, networkRetryCount - 1));
-                  window.setTimeout(() => {
-                    hls.startLoad();
+                  window.clearTimeout(hlsRetryTimer);
+                  setBufferingText('连接中断，正在重试 '+networkRetryCount+'/4…');
+                  hlsRetryTimer=window.setTimeout(() => {
+                    if(hlsRef.current===hls)hls.startLoad(video.currentTime||-1);
                   }, backoff);
+                }else{
+                  setIsBuffering(false);
+                  if(tryBackup(video.currentTime))return;
+                  showToast('连续重连失败，请重新播放或手动切换线路','warning');
                 }
               } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
                 mediaRetryCount += 1;
                 if (isQuarkFastUrl && mediaRetryCount >= 2) {
                   hls.destroy();
                   triggerQuarkFallbackToOriginal('夸克极速流解码不兼容');
+                  return;
+                }
+                if(mediaRetryCount>2){
+                  if(!tryBackup(video.currentTime))showToast('解码失败，请手动切换线路','warning');
                   return;
                 }
                 hls.recoverMediaError();
@@ -1599,6 +1669,8 @@ export const Player: React.FC = () => {
     const onVideoError = () => {
       if (isQuarkFastUrl) {
         triggerQuarkFallbackToOriginal('夸克极速流播放报错');
+      }else if(!hlsRef.current && video.error && video.error.code!==1){
+        tryBackup((useTranscodeRef.current?transcodeStartRef.current:0)+video.currentTime);
       }
     };
 
@@ -1764,19 +1836,12 @@ export const Player: React.FC = () => {
         void window.prismApi?.library.setWatched([activePlayback.mediaKey], true);
       }
 
-      // P0 剧集最后 90 秒后台预热下一集（302 直链 + 前 2MB 热区 + 音轨缓存）
-      if (
-        settings.cinemaNext!==false && nextEpisode &&
-        dur > 120 &&
-        dur - ct <= 90 &&
-        preloadedNextUrlRef.current !== nextEpisode.url
-      ) {
-        preloadedNextUrlRef.current = nextEpisode.url;
-        const nextSourceId = nextEpisode.sourceId || currentRoute?.sourceId || '';
-        if (nextEpisode.isWebDav && nextSourceId && /^https?:\/\//i.test(nextEpisode.url)) {
-          void window.prismApi?.webdav.warmUp(nextSourceId, nextEpisode.url).catch(() => {});
-        } else {
-          void window.prismApi?.sources.preloadSegment(nextEpisode.url);
+      if(!video.paused && !video.seeking && video.readyState>=3){
+        for(let i=0;i<video.buffered.length;i++){
+          if(video.buffered.start(i)<=rawCt && video.buffered.end(i)>rawCt){
+            preheat.current(ct,dur,video.buffered.end(i)-rawCt);
+            break;
+          }
         }
       }
 
@@ -1874,6 +1939,7 @@ export const Player: React.FC = () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('ended', onEnded);
 
+      window.clearTimeout(hlsRetryTimer);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1959,11 +2025,26 @@ export const Player: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if(nativeOpen){
-        if((e.target as HTMLElement)?.closest('input,select,textarea'))return;
-        if(e.key==='Escape'){void window.prismApi?.cinema.control('exit');return}
-        if(e.key==='Tab'){e.preventDefault();void window.prismApi?.cinema.control('stats');return}
-        const action:Record<string,string>={' ':'toggle',ArrowRight:'forward',ArrowLeft:'back',f:'fullscreen'};
-        if(action[e.key]){e.preventDefault();void window.prismApi?.cinema.control(action[e.key])}
+        if(e.key==='Escape' && nativePanel){
+          e.preventDefault();setNativePanel(null);return;
+        }
+        const target=e.target as HTMLElement;
+        if(target?.closest('input,select,textarea,[contenteditable=true]'))return;
+        if(e.key===' ' && target?.closest('button'))return;
+        if(e.ctrlKey && e.code==='KeyG'){
+          e.preventDefault();
+          if(!e.repeat)void window.prismApi?.cinema.control('enhancement:toggle');
+          return;
+        }
+        if(e.ctrlKey||e.altKey||e.metaKey)return;
+        const action:Record<string,string>={' ':'toggle',arrowright:e.shiftKey?'forward30':'forward',
+          arrowleft:e.shiftKey?'back30':'back',arrowup:'louder',arrowdown:'quieter',
+          f:'fullscreen',m:'mute',a:'audio',s:'subtitle',i:'stats',escape:'exit'};
+        const cmd=action[e.key.toLowerCase()];
+        if(cmd){
+          e.preventDefault();
+          if(!e.repeat||e.key.startsWith('Arrow'))void window.prismApi?.cinema.control(cmd);
+        }
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -2124,7 +2205,7 @@ export const Player: React.FC = () => {
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
-    nativeOpen,holdSpeed,
+    nativeOpen,nativePanel,holdSpeed,
     slowRouteTip,
     pref.subtitleOffsetSec,
     nextCountdown,
@@ -2277,20 +2358,20 @@ export const Player: React.FC = () => {
           <p className="text-zinc-300">{!nativeStatus?'正在启动原画播放…':nativeStatus.buffering?'正在缓冲…':nativeStatus.paused?'已暂停':'正在独立窗口播放'}</p>
         </div>
         </>}
-        <div ref={bar} className="player-glass flex flex-wrap items-center justify-center gap-2">
-          <button onClick={()=>{if(nativeStatus)progressWriter.current(nativeStatus.time,nativeStatus.duration);navigate(-1)}} className="text-sm px-3 py-2 text-sky-200">← 返回</button>
-          {nativeStatus?.rife && <span className="text-sm text-sky-200">RIFE · {Math.round(nativeStatus.outputFps||nativeStatus.fps*2)} fps</span>}
-          {nativeStatus && <div className="w-full flex items-center gap-4 text-xs tabular-nums text-slate-200 pt-1">
-            <span>{formatDuration(nativeStatus.time)}</span>
-            <CinemaTimeline status={nativeStatus}/>
-            <span>{nativeStatus.duration>0?formatDuration(nativeStatus.duration):'--:--'}</span>
-            <span className="text-sky-200">已预读 {Math.floor(nativeStatus.ahead)} 秒</span>
-          </div>}
-          {nativeStatus && <CinemaPanel status={nativeStatus} onPanel={setNativePanel}/>}
-          {nextEpisode && nativeStatus && <button className="rounded-lg hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>{progressWriter.current(nativeStatus.time,nativeStatus.duration);resumeTimeRef.current=0;setEpisodeIndex(i=>i+1)}}>下一集</button>}
-          {Object.entries({back:'后退 5 秒',toggle:nativeStatus?.paused?'继续播放':'暂停',forward:'前进 5 秒',audio:'切换音轨',subtitle:'切换字幕',fullscreen:'全屏'}).map(([action,label]) =>
-            <button key={action} disabled={!nativeStatus} className="rounded-lg disabled:opacity-40 hover:bg-white/10 px-3 py-2 text-sm" onClick={()=>void window.prismApi?.cinema.control(action)}>{label}</button>)}
-          <button className="rounded-lg bg-sky-500/20 px-4 py-2 text-sm text-sky-200" onClick={()=>{setNativeOpen(false);setOverride('web')}}>切回网页内核</button>
+        <div ref={bar} className="player-glass native-controls">
+          <NativeControls title={activePlayback.title} status={nativeStatus} fullscreen={isFullscreen}
+            routes={routes} episodeIndex={episodeIndex} routeIndex={routeIndex}
+            panel={nativePanel} setPanel={setNativePanel} changeRoute={handleSelectRoute}
+            changeEpisode={index=>{
+              if(nativeStatus)progressWriter.current(nativeStatus.time,nativeStatus.duration);
+              resumeTimeRef.current=0;
+              nextCountdownCancelledRef.current=false;
+              preloadedNextUrlRef.current=null;
+              setNativePanel(null);
+              setEpisodeIndex(index);
+            }}
+            back={()=>{if(nativeStatus)progressWriter.current(nativeStatus.time,nativeStatus.duration);navigate(-1)}}
+            switchEngine={()=>{nativePosition.current=null;setNativeOpen(false);setOverride('web')}}/>
         </div>
       </div>}
       {transcript && <aside className="absolute inset-y-0 right-0 z-[100] w-80 max-w-full bg-zinc-950/95 text-zinc-200 p-4 overflow-y-auto">

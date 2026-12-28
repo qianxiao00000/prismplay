@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sites, type DirectoryResult } from '../../electron/shared/sites';
+import {phoneticKey} from '@shared/searchPolicy';
 import {SourceHub} from '@/components/SourceHub';
 import { SubscriptionShelf } from '@/components/Subscriptions';
 
@@ -12,7 +13,7 @@ function VidHubShelf({ query }: { query: string }) {
     let active = true;
     window.prismApi!.app.vidHubTitles().then(rows => {
       if (active) { setTitles(rows); setMessage(''); }
-    }).catch(() => { if (active) setMessage('首页片单暂不可用，可尝试站内搜索'); });
+    }).catch(() => { if (active) setMessage('首页片单暂不可用，可在网页完成验证后重试'); });
     return () => { active = false; };
   }, []);
   const matches = titles.filter(row => (!category || category === row.category) && row.title.toLowerCase().includes(query.toLowerCase()));
@@ -314,6 +315,41 @@ export const Search: React.FC = () => {
     }
   };
 
+  const [phonetics,setPhonetics]=useState<Map<string,string>>(new Map());
+  const needLatin=/[a-z]{2}/i.test(input+' '+query);
+  useEffect(()=>{
+    if(!needLatin)return;
+    let stopped=false,timer=0;
+    const keys=new Map<string,string>();
+    const titles=[...new Set(libraryItems.flatMap(i=>[i.title,...(i.aliases||[])]))];
+    void import('pinyin-pro').then(({pinyin})=>{
+      let offset=0;
+      const index=()=>{
+        if(stopped)return;
+        const stop=Math.min(offset+100,titles.length);
+        for(;offset<stop;offset++){
+          const name=titles[offset];
+          if(/[\u3400-\u9fff]/.test(name))keys.set(name,phoneticKey(name,s=>pinyin(s,{toneType:'none',type:'array'})));
+        }
+        if(offset<titles.length)timer=window.setTimeout(index,0);
+        else setPhonetics(keys);
+      };
+      index();
+    }).catch(()=>{ /* direct matching remains available */ });
+    return ()=>{stopped=true;clearTimeout(timer)};
+  },[needLatin,libraryItems]);
+  const suggestions=useMemo(()=>{
+    const term=input.trim().toLowerCase();
+    if(!term)return [];
+    const names=new Set<string>();
+    for(const name of [...searchHistory,...libraryItems.map(item=>item.title)]){
+      if(name.toLowerCase()!==term && (name.toLowerCase().includes(term)||
+        (term.length>=2&&phonetics.get(name)?.includes(term))))names.add(name);
+      if(names.size===8)break;
+    }
+    return [...names];
+  },[input,searchHistory,libraryItems,phonetics]);
+
   // 1. 海报墙已入库结果
   const libraryResults = useMemo(() => {
     if (!query) return [];
@@ -327,9 +363,9 @@ export const Search: React.FC = () => {
         ...item.episodes.map((ep) => ep.title),
       ];
       const parts=query.split(/\s+/).filter(Boolean);
-      return parts.every(part=>/^(19|20)\d{2}$/.test(part)?part===item.year||part===item.title:fields.some(f=>fuzzyMatchChinese(f,part)));
+      return parts.every(part=>/^(19|20)\d{2}$/.test(part)?part===item.year||part===item.title:fields.some(f=>fuzzyMatchChinese(f,part)||(part.length>=2&&phonetics.get(f)?.includes(part.toLowerCase()))));
     });
-  }, [libraryItems, query]);
+  }, [libraryItems, query,phonetics]);
 
   const groupedLibrary = useMemo(()=>{
     const map=new Map<string, typeof libraryResults>();
@@ -479,16 +515,18 @@ export const Search: React.FC = () => {
             <div className="flex-1 flex items-center h-11 px-4 rounded-2xl cinema-card focus-within:border-sky-400/60 transition-colors">
               <SearchIcon className="w-4 h-4 text-zinc-400 mr-3 shrink-0" />
               <input
+                list="prism-search-suggestions"
                 ref={inputRef}
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleSubmit();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleSubmit();
                 }}
-                placeholder="搜索片名、演员或年份，按回车查询订阅与网盘"
+                placeholder="搜片名、拼音首字母、演员或年份，回车查询订阅与网盘"
                 className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
+              <datalist id="prism-search-suggestions">{suggestions.map(name=><option value={name} key={name}/>)}</datalist>
               {input && (
                 <button
                   onClick={() => {
@@ -538,7 +576,7 @@ export const Search: React.FC = () => {
               return (
                 <button key={host} type="button"
                   className="rounded-lg bg-white/5 px-2.5 py-1.5 text-zinc-200 hover:bg-sky-500/20"
-                  title={host === 'libvio.host' ? '查看 LIBVIO 地址发布页' : host === 'vidhub.tv' ? '打开 vidhub2.top' : '打开 ' + host}
+                  title={host === 'libvio.host' ? '查看 LIBVIO 地址发布页' : host === 'vidhub.tv' ? '打开 VidHub 当前入口' : '打开 ' + host}
                   onClick={async () => {
                     if (!window.prismApi?.app.openSite) return showToast('请在新版桌面端打开站点', 'warning');
                     const ok = await window.prismApi.app.openSite(host).catch(() => false);

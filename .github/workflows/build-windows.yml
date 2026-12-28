@@ -33,17 +33,38 @@ jobs:
       - name: Build renderer and Electron main process
         run: npm run build
 
-      - name: Package Windows NSIS installer and publish to GitHub Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --publish always
+      - name: Test and package Windows
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE) {exit 1}
+          node --test tests/updater.cjs tests/v3.cjs tests/sources.cjs tests/feeds.cjs
+          if ($LASTEXITCODE) {exit 1}
+          npx electron-builder --win nsis msi --x64 --publish never
+
+      - name: Verify portable app and renderer
+        run: ./tests/portable.ps1
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
           name: PrismPlay-Windows-Installer
           path: |
-            release/*.exe
-            release/*.blockmap
+            release/PrismPlay-*.exe
+            release/PrismPlay-*.blockmap
             release/latest.yml
-          if-no-files-found: warn
+            release/PrismPlay-*.zip
+            release/PrismPlay-*.msi
+          if-no-files-found: error
+
+      - name: Publish verified release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -ne "v$version") {throw 'Tag/version mismatch'}
+          $files = Get-Item release/PrismPlay-*.msi,release/PrismPlay-*.zip,release/PrismPlay-*.exe,release/PrismPlay-*.blockmap,release/latest.yml -ErrorAction Stop
+          if ($files.Count -ne 5) {throw 'Unexpected release assets'}
+          $files | ForEach-Object { (Get-FileHash $_.FullName).Hash + '  ' + $_.Name } | Set-Content release/SHA256SUMS.txt -Encoding ascii
+          $paths = $files.FullName
+          gh release create $env:GITHUB_REF_NAME --verify-tag --generate-notes release/SHA256SUMS.txt @paths

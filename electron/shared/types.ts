@@ -223,6 +223,8 @@ export interface AppSettings {
   autoSkipIntroOutro: boolean;
   quarkStartMode?: 'original' | 'fast';
   cinemaEngine?: 'auto' | 'native' | 'web';
+  autoFailover?: boolean;
+  cinemaRifeMode?: 'auto' | 'light' | 'parallel';
   cinemaMotion?: 'off' | 'display' | 'motion' | 'rife';
   cinemaStandalone?: boolean;
   cinemaAudio?: 'normal' | 'night' | 'voice';
@@ -233,9 +235,12 @@ export interface AppSettings {
   cinemaAhead?: number;
   cinemaBack?: number;
   cinemaDisk?: boolean;
+  cinemaDiskGiB?: number;
   cinemaRtx?: 'off'|'super'|'hdr';
   cinemaBorder?: boolean;
   cinemaNext?: boolean;
+  cinemaPreheat?: number;
+  cinemaLockOriginal?: boolean;
   cinemaPreset?: 'original'|'cinema'|'bright'|'anime'|'eco';
   cinemaSharpen?: boolean;
   cinemaSdr?: boolean;
@@ -613,6 +618,12 @@ export interface ProxyStreamStats {
 }
 
 export interface CinemaStatus {
+  ranges:{start:number;end:number}[];
+  sdr:boolean; software:boolean; recovered:boolean; memoryLimit:number; compat:boolean;
+  primarySub:number; secondarySub:number; subDelay:number; audioDelay:number;
+  subScale:number; subPos:number; deband:boolean;
+  enhancement:string; enhancementActive:boolean; rate:number; muted:boolean;
+  audioMode:'normal'|'night'|'voice';
   embedded:boolean; outputFps:number; rife:boolean;
   time:number; duration:number; paused:boolean; buffering:boolean; ahead:number;
   disk:boolean; target:number; speed:number; video:string; decoder:string; fps:number; drops:number;

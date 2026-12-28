@@ -56,6 +56,10 @@ export interface PrismApi {
     diagnose: () => Promise<Array<{name:string;route:string;ms:number;status:string}>>;
     getVersion: () => Promise<string>;
     openSite: (target: string) => Promise<boolean>;
+    runtimeReport:()=>Promise<string[][]>;
+    servers:()=>Promise<{id:string;name:string;base:string}[]>;
+    connectServer:(kind:string,address:string,token:string)=>Promise<string>;
+    disconnectServer:(id:string)=>Promise<void>;
     searchSite:(host:string,term:string,refresh:boolean)=>Promise<import('@shared/sites').SiteResult>;
     vidHubTitles: () => Promise<Array<{ id: string; title: string; poster:string; category:string }>>;
     directory: (refresh: boolean) => Promise<import('../../electron/shared/sites').DirectoryResult>;
@@ -193,7 +197,7 @@ export interface PrismApi {
     bounds:(rect:number[])=>void;
     onStatus: (cb:(status:import('@shared/types').CinemaStatus)=>void)=>()=>void;
     control: (action:string) => Promise<void>;
-    play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number;ended:boolean;error?:string}>;
+    play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number;ended:boolean;retryable?:boolean;error?:string}>;
     close: () => Promise<void>;
   };
   externalPlayer: {

@@ -80,42 +80,37 @@ class SourceManager {
    */
   async preloadNextEpisodeSegment(streamUrl: string): Promise<{ ok: boolean }> {
     try {
-      if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) return { ok: false };
-      const res = await fetchWithTimeout(streamUrl, {}, 5000);
-      if (!res.ok) return { ok: false };
-
-      if (streamUrl.toLowerCase().includes('.m3u8')) {
-        const text = await res.text();
-        const lines = text
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('#'));
-
-        const firstEntry = lines[0];
-        if (!firstEntry) return { ok: true };
-
-        const resolvedFirst = new URL(firstEntry, streamUrl).toString();
-        if (resolvedFirst.toLowerCase().includes('.m3u8')) {
-          const subRes = await fetchWithTimeout(resolvedFirst, {}, 5000);
-          if (subRes.ok) {
-            const subText = await subRes.text();
-            const segLine = subText
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .find((l) => l && !l.startsWith('#'));
-            if (segLine) {
-              const segUrl = new URL(segLine, resolvedFirst).toString();
-              await fetchWithTimeout(segUrl, { headers: { Range: 'bytes=0-262143' } }, 5000);
-            }
-          }
-        } else {
-          await fetchWithTimeout(resolvedFirst, { headers: { Range: 'bytes=0-262143' } }, 5000);
+      const signal=AbortSignal.timeout(8000);
+      let url=new URL(streamUrl);
+      for(let depth=0;depth<3;depth++){
+        if(!['http:','https:'].includes(url.protocol))return {ok:false};
+        const response=await fetch(url,{signal,headers:{'User-Agent':DEFAULT_UA,Range:'bytes=0-262143'}});
+        if(!response.ok || !response.body){
+          await response.body?.cancel();
+          return {ok:false};
         }
-      } else {
-        await fetchWithTimeout(streamUrl, { headers: { Range: 'bytes=0-262143' } }, 5000);
+        const reader=response.body.getReader();
+        const chunks:Buffer[]=[];
+        let size=0;
+        try{
+          while(size<262144){
+            const {done,value}=await reader.read();
+            if(done)break;
+            const bytes=Buffer.from(value.subarray(0,262144-size));
+            chunks.push(bytes);
+            size+=bytes.length;
+          }
+        }finally{await reader.cancel()}
+        if(size===0)return {ok:false};
+        const data=Buffer.concat(chunks);
+        if(!data.subarray(0,16).toString().trimStart().startsWith('#EXTM3U')){
+          return {ok:!response.headers.get('content-type')?.includes('text/html')};
+        }
+        const first=data.toString().split(/\r?\n/).map(s=>s.trim()).find(s=>s && !s.startsWith('#'));
+        if(!first)return {ok:false};
+        url=new URL(first,response.url);
       }
-
-      return { ok: true };
+      return {ok:false};
     } catch {
       return { ok: false };
     }

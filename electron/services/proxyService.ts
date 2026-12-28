@@ -55,21 +55,21 @@ export async function detectLocalProxies(): Promise<DetectedProxyItem[]> {
  * 将代理应用到 Electron 默认网络会话（TMDB、海报图片、GitHub 更新均自动生效），
  * 并严格绕过 127.0.0.1 / localhost，确保本机 Alist 与流媒体代理零受影响
  */
-export async function applyElectronProxy(rawProxyUrl?: string): Promise<void> {
+export async function applyElectronProxy(rawProxyUrl?: string, target: Electron.Session = session.defaultSession): Promise<void> {
   const trimmed = (rawProxyUrl || '').trim();
   try {
     if (trimmed === 'direct') {
-      await session.defaultSession.setProxy({mode:'direct'});
+      await target.setProxy({mode:'direct'});
       return;
     }
-    const local = trimmed.match(/^(?:https?:\/\/|socks5:\/\/)?127\.0\.0\.1:(\d+)\/?$/i);
+    const local = trimmed.match(/^(?:https?:\/\/|socks5:\/\/)?(?:127\.0\.0\.1|localhost):(\d+)\/?$/i);
     if (!trimmed || (local && !(await checkLocalPortOpen(Number(local[1]))))) {
-      await session.defaultSession.setProxy({ mode: 'system' });
+      await target.setProxy({ mode: 'system' });
       return;
     }
 
     const normalized = /^[a-z0-9]+:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    await session.defaultSession.setProxy({
+    await target.setProxy({
       proxyRules: normalized,
       proxyBypassRules: '127.0.0.1,localhost,<local>',
     });

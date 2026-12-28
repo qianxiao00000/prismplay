@@ -44,7 +44,9 @@ async function testSingleUrl(target: RouteSpeedTarget, timeoutMs = 4500): Promis
       // ignore
     }
 
-    const ok = res.ok || res.status === 206;
+    const ok = (res.status===200 || res.status===206) &&
+      !/text\/html|application\/(json|problem\+json)/i.test(res.headers.get('content-type')||'') &&
+      res.headers.get('content-length')!=='0';
     return {
       routeId: target.routeId,
       url: target.url,

@@ -1,6 +1,6 @@
 {
   "name": "prismplay",
-  "version": "3.1.1",
+  "version": "3.4.0",
   "description": "PrismPlay（棱镜）- 个人云盘 / Alist (WebDAV) + TMDB 影院海报墙与 4K 桌面播放器",
   "private": true,
   "author": "PrismPlay Contributors",
@@ -12,8 +12,8 @@
     "build": "npm run build:renderer && npm run build:electron",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "prepare:player": "node prepare-player.cjs && node prepare-native.cjs",
-    "package:win": "npm run prepare:player && npm run build && npx electron-builder --win",
-    "release:win": "npm run prepare:player && npm run build && npx electron-builder --win --publish always"
+    "package:win": "npm run prepare:player && npm run build && npx electron-builder --win --publish never",
+    "verify:win": "npm run package:win && powershell.exe -NoProfile -File tests/portable.ps1"
   },
   "dependencies": {
     "artplayer": "^5.2.0",
@@ -25,6 +25,7 @@
     "koffi": "3.5.1",
     "lucide-react": "^0.469.0",
     "opencc-js": "^1.0.5",
+    "pinyin-pro": "^3.29.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.28.0"

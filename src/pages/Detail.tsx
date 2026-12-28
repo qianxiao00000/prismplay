@@ -10,12 +10,14 @@ import {
   SearchCheck,
   Star,
   Subtitles,
-  Users,
+  Users, X,
 } from 'lucide-react';
 import { libraryItemToMedia, useApp } from '@/context/AppContext';
 import { TmdbMetadata } from '@/types/media';
 import { extractAmbientColor } from '@/utils/colorExtract';
 import { detectCloudDrive } from '@/utils/cloudDrive';
+import {viewingPlan} from '@shared/viewing';
+import {CinemaShelf} from '@/components/CinemaShelf';
 import { TmdbMatchModal } from '@/components/TmdbMatchModal';
 
 export const Detail: React.FC = () => {
@@ -35,6 +37,19 @@ export const Detail: React.FC = () => {
   const [tmdb, setTmdb] = useState<TmdbMetadata | null>(null);
   const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [actor,setActor]=useState<{name:string;profilePath?:string;character?:string}|null>(null);
+  const actorDialog=React.useRef<HTMLDialogElement>(null);
+  const page=React.useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(actor && actorDialog.current){
+      actorDialog.current.showModal();
+      actorDialog.current.scrollTop=0;
+      actorDialog.current.querySelector<HTMLButtonElement>('header>button')?.focus();
+    }
+  },[actor]);
+  const [episodeQuery,setEpisodeQuery]=useState('');
+  const [unwatched,setUnwatched]=useState(false);
+  const [showFull,setShowFull]=useState(false);
   const [showRematchModal, setShowRematchModal] = useState(false);
 
   useEffect(() => {
@@ -43,39 +58,44 @@ export const Detail: React.FC = () => {
       return;
     }
 
-    setSelectedRouteIdx(0);
+    let active=true;
+    page.current?.scrollTo(0,0);
+    setActor(null);
+    actorDialog.current?.close();
+    setShowFull(false);
+    setEpisodeQuery('');
+    setUnwatched(false);
+    const prior=history.find(h=>h.mediaKey===selectedDetailMedia.mediaKey);
+    const routeIdx=Math.max(0,selectedDetailMedia.routes.findIndex(r=>r.id===prior?.routeId));
+    const route=selectedDetailMedia.routes[routeIdx];
+    const plan=viewingPlan(route,prior);
+    setSelectedRouteIdx(routeIdx);
+    setSelectedSeason(plan.season);
     setTmdb(null);
-
-    const firstRouteEps = selectedDetailMedia.routes[0]?.episodes || [];
-    const firstSeason = firstRouteEps[0]?.seasonNumber || 1;
-    setSelectedSeason(firstSeason);
-
-    void extractAmbientColor(selectedDetailMedia.poster, selectedDetailMedia.title).then((rgb) =>
-      setAmbientRgb(rgb)
-    );
-
-    // P0 详情页零感预热：用户看简介时后台静默预解析 302 直链 + 预读前 2MB 热区 + 持久化音轨/章节探测
-    if (window.prismApi && firstRouteEps.length > 0) {
-      const targetEp = firstRouteEps[0];
-      if (targetEp.isWebDav && targetEp.sourceId && /^https?:\/\//i.test(targetEp.url)) {
-        void window.prismApi.webdav.warmUp(targetEp.sourceId, targetEp.url).catch(() => {});
-      }
+    let recolored=false;
+    void extractAmbientColor(selectedDetailMedia.poster,selectedDetailMedia.title)
+      .then(rgb=>{if(active&&!recolored)setAmbientRgb(rgb)});
+    const target=route?.episodes[plan.index];
+    if(target?.isWebDav && target.sourceId && /^https?:/i.test(target.url)){
+      void window.prismApi?.webdav.warmUp(target.sourceId,target.url).catch(()=>{});
     }
 
     if (!selectedDetailMedia.isLibraryItem) {
       void window.prismApi?.tmdb
         .scrape(selectedDetailMedia.title, selectedDetailMedia.year)
         .then((meta) => {
-          if (meta) {
+          if (active && meta) {
             setTmdb(meta);
             if (meta.posterUrl) {
+              recolored=true;
               void extractAmbientColor(meta.posterUrl, selectedDetailMedia.title).then((rgb) =>
-                setAmbientRgb(rgb)
+                active && setAmbientRgb(rgb)
               );
             }
           }
-        });
+        }).catch(()=>{});
     }
+    return ()=>{active=false};
   }, [selectedDetailMedia?.mediaKey]);
 
   const routes = selectedDetailMedia?.routes || [];
@@ -85,7 +105,7 @@ export const Detail: React.FC = () => {
   const seasons = useMemo(() => {
     const set = new Set<number>();
     allEpisodes.forEach((ep) => {
-      if (ep.seasonNumber && ep.seasonNumber > 0) set.add(ep.seasonNumber);
+      set.add(ep.seasonNumber??1);
     });
     return Array.from(set).sort((a, b) => a - b);
   }, [allEpisodes]);
@@ -96,7 +116,7 @@ export const Detail: React.FC = () => {
     }
     return allEpisodes
       .map((ep, idx) => ({ ep, realIdx: idx }))
-      .filter(({ ep }) => (ep.seasonNumber || 1) === selectedSeason);
+      .filter(({ ep }) => (ep.seasonNumber ?? 1) === selectedSeason);
   }, [allEpisodes, seasons, selectedSeason]);
 
   const historyRecord = useMemo(
@@ -118,6 +138,12 @@ export const Detail: React.FC = () => {
 
   if (!selectedDetailMedia) return null;
 
+  const plan=viewingPlan(currentRoute,historyRecord);
+  const watchedSet=plan.watched;
+  const search=episodeQuery.trim().toLowerCase();
+  const visibleEpisodes=displayedEpisodes.filter(({ep,realIdx})=>
+    (!unwatched||!watchedSet.has(realIdx)) && (!search ||
+      (/^\d+$/.test(search)?(ep.episodeNumber??realIdx+1)===Number(search):ep.title.toLowerCase().includes(search))));
   const displayPoster = tmdb?.posterUrl || selectedDetailMedia.poster;
   const displayBackdrop = tmdb?.backdropUrl || selectedDetailMedia.backdropUrl || displayPoster;
   const displayOverview =
@@ -126,8 +152,12 @@ export const Detail: React.FC = () => {
   const series=tmdb?.collection||record?.collection;
   const directors=tmdb?.directors||record?.directors||[];
   const trailer=tmdb?.trailerKey||record?.trailerKey;
+  const actorFilms=actor?libraryItems.filter(x=>x.cast?.some(person=>person.name===actor.name))
+    .sort((a,b)=>Number(b.year||0)-Number(a.year||0)):[];
   const related=libraryItems.filter(x=>x.id!==record?.id && x.title!==selectedDetailMedia.title &&
-    (series?x.collection===series:x.genres?.some(g=>record?.genres.includes(g)))).sort((a,b)=>(b.rating||0)-(a.rating||0)).slice(0,12);
+    (series?x.collection===series:x.genres?.some(g=>record?.genres.includes(g)))).sort((a,b)=>series
+      ? Number(a.year||9999)-Number(b.year||9999)
+      : (b.rating||0)-(a.rating||0)).slice(0,series?undefined:12);
   const displayCast = tmdb?.cast?.length ? tmdb.cast : selectedDetailMedia.cast || [];
   const displayRating = tmdb?.rating || selectedDetailMedia.rating;
   const displayGenres = tmdb?.genres?.length ? tmdb.genres : selectedDetailMedia.genres || [];
@@ -144,8 +174,8 @@ export const Detail: React.FC = () => {
       title: selectedDetailMedia.title,
       poster: displayPoster,
       backdropUrl: displayBackdrop,
-      sourceId: selectedDetailMedia.sourceId,
-      sourceName: selectedDetailMedia.sourceName,
+      sourceId: currentRoute.sourceId,
+      sourceName: currentRoute.sourceName,
       vodId: selectedDetailMedia.vodId,
       routes,
       routeIndex: selectedRouteIdx,
@@ -158,7 +188,7 @@ export const Detail: React.FC = () => {
   };
 
   const handleLaunchExternal = async () => {
-    const epIdx = historyRecord?.episodeIndex ?? 0;
+    const epIdx = plan.index;
     const ep = currentRoute?.episodes[epIdx];
     if (!ep || !window.prismApi) return;
     const playUrl =
@@ -200,14 +230,14 @@ export const Detail: React.FC = () => {
     showToast(added ? '已加入收藏夹' : '已取消收藏', added ? 'success' : 'info');
   };
 
-  const watchedSet = new Set(historyRecord?.watchedEpisodes || []);
+
   const resumePct =
     historyRecord && historyRecord.duration > 0
       ? Math.min(100, Math.round((historyRecord.currentTime / historyRecord.duration) * 100))
       : 0;
 
   return (
-    <div className="detail-screen flex-1 overflow-y-auto relative bg-[#0C0D11]">
+    <div ref={page} className="detail-screen flex-1 overflow-y-auto relative bg-[#0C0D11]">
       {/* 全出血宽幅剧照头图 + 氛围光晕 */}
       <div className="detail-stage w-full">
         {displayBackdrop ? (
@@ -300,25 +330,31 @@ export const Detail: React.FC = () => {
                 {trailer && /^[\w-]{11}$/.test(trailer) && <button onClick={()=>void window.prismApi?.updater.openReleases('https://www.youtube.com/watch?v='+trailer)}>官方预告 ↗</button>}
               </div>
 
-              <p className="synopsis text-xs md:text-[13px] text-zinc-300/90 leading-relaxed mt-3.5 max-w-3xl">
-                {displayOverview}
+              <p id="overview" className="synopsis text-xs md:text-[13px] text-zinc-300/90 leading-relaxed mt-3.5 max-w-3xl">
+                {showFull||displayOverview.length<=130?displayOverview:displayOverview.slice(0,130)+'…'}
               </p>
+              {displayOverview.length>130 && <button aria-controls="overview" aria-expanded={showFull}
+                className="self-start text-sky-200 text-xs py-2" onClick={()=>setShowFull(!showFull)}>{showFull?'收起简介':'完整简介'}</button>}
 
+              {plan.current>=0 && allEpisodes.length>1 && <div className="watch-line">
+                <span>{plan.next?'接下来':plan.complete?'已看完':'上次看到'}</span>
+                <strong>{seasons.length>1 && (plan.season?'第 '+plan.season+' 季 · ':'特别篇 · ')}{allEpisodes[plan.index]?.title}</strong>
+                {!plan.complete && resumePct>0 && <><progress aria-label="本集进度" max={100} value={resumePct}/><span>{resumePct}%</span></>}
+              </div>}
               {/* 主次分明的操作按钮组 */}
               <div className="detail-actions flex flex-wrap items-center gap-2.5 mt-6">
                 <button
                   onClick={() =>
                     handlePlayEpisode(
-                      historyRecord?.episodeIndex ?? 0,
-                      historyRecord?.currentTime ?? 0
+                      plan.index, plan.resume
                     )
                   }
                   disabled={!allEpisodes.length}
                   className="h-10 px-6 rounded-full bg-white hover:bg-zinc-200 disabled:opacity-40 text-zinc-950 text-xs font-semibold flex items-center gap-2 shadow-xl transition-all active:scale-95"
                 >
                   <Play className="w-4 h-4 fill-zinc-950" />
-                  {historyRecord && historyRecord.currentTime > 10
-                    ? `继续观看 · ${formatDuration(historyRecord.currentTime)}`
+                  {plan.next?'播放下一集':plan.complete?'重新播放':plan.resume > 10
+                    ? `继续观看 · ${formatDuration(plan.resume)}`
                     : '立即播放'}
                 </button>
 
@@ -334,6 +370,9 @@ export const Detail: React.FC = () => {
                   {isFavorited ? '已收藏' : '收藏'}
                 </button>
 
+                {(routes.length>1||allEpisodes.length>1) && <button className="jump-files"
+                  onClick={()=>document.getElementById('play-files')?.scrollIntoView({block:'start'})}>
+                  {routes.length>1?routes.length+' 条线路':allEpisodes.length+' 集'} ↓</button>}
                 {selectedDetailMedia.isLibraryItem && selectedDetailMedia.libraryItemId && (
                   <button
                     onClick={() => setShowRematchModal(true)}
@@ -363,7 +402,7 @@ export const Detail: React.FC = () => {
       <div className="px-[var(--edge)] pb-14 max-w-[1550px] mx-auto space-y-10">
         {/* 分季与选集 */}
         {allEpisodes.length > 0 && (
-          <section className="space-y-4">
+          <section id="play-files" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 flex-wrap">
                 <h2 className="text-sm font-semibold text-zinc-100">
@@ -377,7 +416,12 @@ export const Detail: React.FC = () => {
                     {routes.map((r, rIdx) => (
                       <button
                         key={r.id}
-                        onClick={() => setSelectedRouteIdx(rIdx)}
+                        aria-pressed={selectedRouteIdx===rIdx}
+                        onClick={() => {
+                          setSelectedRouteIdx(rIdx);
+                          setSelectedSeason(viewingPlan(r,historyRecord).season);
+                          setEpisodeQuery('');setUnwatched(false);
+                        }}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
                           selectedRouteIdx === rIdx
                             ? 'bg-sky-500 text-white'
@@ -394,33 +438,39 @@ export const Detail: React.FC = () => {
                     {seasons.map((s) => (
                       <button
                         key={s}
-                        onClick={() => setSelectedSeason(s)}
+                        aria-pressed={selectedSeason===s} onClick={() => {setSelectedSeason(s);setEpisodeQuery('')}}
                         className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
                           selectedSeason === s
                             ? 'bg-sky-500 text-white'
                             : 'text-zinc-400 hover:text-zinc-100'
                         }`}
                       >
-                        第 {s} 季
+                        {s===0?'特别篇':'第 '+s+' 季'}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
               <span className="text-[11px] text-zinc-500">
-                来源：{selectedDetailMedia.sourceName}
+                来源：{currentRoute?.sourceName}
               </span>
             </div>
 
+            {allEpisodes.length>1 && <div className="episode-tools">
+              <span aria-live="polite">已看 {displayedEpisodes.filter(x=>watchedSet.has(x.realIdx)).length} / {displayedEpisodes.length} 集</span>
+              <button aria-pressed={unwatched} onClick={()=>setUnwatched(!unwatched)}>隐藏已看</button>
+              {allEpisodes.length>8 && <input type="search" aria-label="查找本季剧集" placeholder="输入集数或标题" value={episodeQuery} onChange={e=>setEpisodeQuery(e.target.value)}/>}
+            </div>}
+            {!visibleEpisodes.length && <p className="text-sm text-zinc-400">当前条件下没有剧集。<button className="text-sky-300" onClick={()=>{setUnwatched(false);setEpisodeQuery('')}}>显示全部</button></p>}
             <div className="episode-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4">
-              {displayedEpisodes.map(({ ep, realIdx }) => {
-                const isCurrent = historyRecord?.episodeIndex === realIdx;
+              {visibleEpisodes.map(({ ep, realIdx }) => {
+                const isCurrent = plan.current === realIdx;
                 const isWatched = watchedSet.has(realIdx);
                 return (
                   <button
                     key={ep.id}
                     onClick={() =>
-                      handlePlayEpisode(realIdx, isCurrent ? historyRecord?.currentTime || 0 : 0)
+                      handlePlayEpisode(realIdx, isCurrent ? plan.resume : 0)
                     }
                     className={`group relative rounded-2xl p-3.5 text-left transition-all border overflow-hidden ${
                       isCurrent
@@ -470,7 +520,7 @@ export const Detail: React.FC = () => {
                       )}
                     </div>
 
-                    {isCurrent && resumePct > 0 && (
+                    {isCurrent && plan.resume > 0 && resumePct > 0 && (
                       <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/10">
                         <div className="h-full bg-sky-400" style={{ width: `${resumePct}%` }} />
                       </div>
@@ -483,10 +533,10 @@ export const Detail: React.FC = () => {
         )}
 
         {/* 演职员列表 */}
-        {related.length>0 && <section className="mt-8"><h2>{series||'相似影片'}</h2><div className="film-rail">
+        {related.length>0 && <section className="mt-8"><CinemaShelf name={series||'相似影片'} heading={<h2>{series||'相似影片'}</h2>}>
           {related.map(x=><button key={x.id} onClick={()=>openLibraryDetail(x)} className="text-left truncate text-sm">
-            <img loading="lazy" alt="" className="w-full object-cover aspect-[2/3] rounded-xl mb-2 bg-white/5" src={x.posterUrl}/>{x.title}</button>)}
-        </div></section>}
+            <img loading="lazy" alt="" className="w-full object-cover aspect-[2/3] rounded-xl mb-2 bg-white/5" src={x.posterUrl}/>{x.title}<small className="block text-zinc-400 mt-1">{x.year}</small></button>)}
+        </CinemaShelf></section>}
         {displayCast.length > 0 && (
           <section className="space-y-3.5">
             <div className="flex items-center gap-2">
@@ -494,11 +544,11 @@ export const Detail: React.FC = () => {
               <h2 className="text-sm font-semibold text-zinc-100">主要演员</h2>
             </div>
             <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar">
-              {displayCast.slice(0, 12).map((actor, idx) => (
+              {displayCast.map((actor, idx) => (
                 <button
                   key={`${actor.name}_${idx}`}
-                  onClick={() => navigate(`/search?q=${encodeURIComponent(actor.name)}`)}
-                  title={`点击搜索「${actor.name}」参演的全部影片`}
+                  onClick={() => setActor(actor)}
+                  title={`查看「${actor.name}」参演的全部影片`}
                   className="w-28 shrink-0 rounded-2xl cinema-card hover:border-sky-400/45 hover:-translate-y-0.5 p-2.5 text-center transition-all focus:outline-none group"
                 >
                   <div className="w-16 h-16 mx-auto rounded-full overflow-hidden bg-zinc-800 mb-2 border border-white/10">
@@ -530,6 +580,26 @@ export const Detail: React.FC = () => {
         )}
       </div>
 
+      <dialog ref={actorDialog} className="performer" aria-labelledby="actor-name" onClose={()=>setActor(null)}>
+        {actor && <>
+          <header>
+            {actor.profilePath?<img src={actor.profilePath} alt=""/>:<span>{actor.name.slice(0,1)}</span>}
+            <div><h2 id="actor-name">{actor.name}</h2>
+              {actor.character && <p>饰演 {actor.character}</p>}
+              <button onClick={()=>{actorDialog.current?.close();navigate('/search?q='+encodeURIComponent(actor.name))}}>搜索更多作品 →</button>
+            </div>
+            <button aria-label="关闭演员详情" onClick={()=>actorDialog.current?.close()}><X size={19}/></button>
+          </header>
+          <h3>媒体库作品 · {actorFilms.length}</h3>
+          {!actorFilms.length && <p>媒体库暂未收录标记这位演员的影片。</p>}
+          <div className="performer-films">{actorFilms.map(x=>
+            <button key={x.id} onClick={()=>{actorDialog.current?.close();if(x.id!==record?.id)openLibraryDetail(x)}}>
+              {x.posterUrl?<img loading="lazy" src={x.posterUrl} alt=""/>:<span><Film/></span>}
+              <strong>{x.title}</strong><small>{[x.year,x.id===record?.id?'当前影片':x.cast?.find(p=>p.name===actor.name)?.character].filter(Boolean).join(' · ')}</small>
+            </button>)}
+          </div>
+        </>}
+      </dialog>
       {/* 手动重新匹配 TMDB 弹窗 */}
       {showRematchModal && selectedDetailMedia.libraryItemId && (
         <TmdbMatchModal

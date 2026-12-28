@@ -23,6 +23,8 @@ interface ToastMessage {
 
 interface AppContextValue {
   ready: boolean;
+  startupError:boolean;
+  retryStartup:()=>void;
   appVersion: string;
   dataDir: string;
   sources: SourceConfig[];
@@ -179,6 +181,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
 
+  const [startupError,setStartupError]=useState(false);
   const [ready, setReady] = useState(false);
   const [appVersion, setAppVersion] = useState('2.3.0');
   const [dataDir, setDataDir] = useState('');
@@ -227,17 +230,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setReady(true);
       return;
     }
-    const [all, ver, dir, isMax, isFull, mini, upd, libItems, alistSt] = await Promise.all([
+    let timer=0;
+    const limit=new Promise<never>((_,reject)=>{
+      timer=window.setTimeout(()=>reject(new Error('媒体库加载超时')),15000);
+    });
+    const [all, ver, dir, isMax, isFull, mini, upd, libItems, alistSt] = await Promise.race([limit,Promise.all([
       api.store.getAll(),
       api.app.getVersion(),
       api.app.getDataDir(),
       api.window.isMaximized(),
       api.window.isFullScreen(),
       api.window.getMiniMode(),
-      api.updater.getState(),
+      api.updater.getState().catch(()=>null),
       api.library.getItems(),
-      api.alist.getStatus(),
-    ]);
+      api.alist.getStatus().catch(()=>null),
+    ])]).finally(()=>window.clearTimeout(timer));
     setSources(all.sources || []);
     setHistory(all.history || []);
     setFavorites(all.favorites || []);
@@ -248,14 +255,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsMaximized(isMax);
     setIsFullScreen(isFull);
     setIsMiniMode(mini);
-    setUpdateState(upd);
+    if(upd)setUpdateState(upd);
     setLibraryItems(libItems || []);
     setAlistStatus(alistSt);
     setReady(true);
   }, []);
 
+  const retryStartup=useCallback(()=>{
+    setStartupError(false);
+    void refreshStore().catch(()=>setStartupError(true));
+  },[refreshStore]);
   useEffect(() => {
-    void refreshStore();
+    retryStartup();
     const api = window.prismApi;
     if (!api) return;
 
@@ -288,7 +299,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubLibUpdated();
       unsubAlist();
     };
-  }, [refreshStore, refreshLibrary]);
+  }, [retryStartup, refreshLibrary]);
 
   const startLibraryScan = useCallback(
     async (options?: { sourceId?: string; forceFull?: boolean }) => {
@@ -496,7 +507,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
-        ready,
+        ready,startupError,retryStartup,
         appVersion,
         dataDir,
         sources,

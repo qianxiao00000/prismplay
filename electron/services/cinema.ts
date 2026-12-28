@@ -1,5 +1,5 @@
 import { createSurface } from './libmpv';
-import { cachePlan, cinemaCommand, presets } from './cinemaPolicy';
+import { memoryLimit, frameMonitor, audioFilters, cachedRanges, displayOptions, outputWatchdog, diskBudget, cachePlan, cinemaCommand, presets } from './cinemaPolicy';
 import { app, BrowserWindow } from 'electron';
 import { spawn } from 'child_process';
 import { connect, Socket } from 'net';
@@ -39,10 +39,10 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
       const directory=path.join(app.isPackaged ? (process.env.LOCALAPPDATA||os.tmpdir()) : path.resolve(__dirname,'../../release'),'PrismPlay','VideoCache');
       fs.mkdirSync(directory,{recursive:true});
       const stat=fs.statfsSync(directory);
-      if(stat.bavail*stat.bsize>6*1024**3)diskPath=directory.replace(/\\/g,'/')+'/';
+      if(stat.bavail*stat.bsize>(diskBudget(settings)+2)*1024**3)diskPath=directory.replace(/\\/g,'/')+'/';
     }catch{ /* keep memory limits when storage is unavailable */ }
   }
-  const policy={...settings,cinemaDisk:!!diskPath};
+  const policy={...settings,cinemaBuffer:memoryLimit(settings,os.freemem()),cinemaDisk:!!diskPath};
   let plan=cachePlan(policy);
   const memory=plan.memory;
   const preset=settings.cinemaPreset||'original';
@@ -57,27 +57,32 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
     'seekbarstyle=knob','seekrangestyle=line','seekrangealpha=100','timetotal=yes',
     'hidetimeout=2400','fadein=yes','fadeduration=180','sub_margins=yes','greenandgrumpy=yes'
   ].map(option=>'osc-'+option).join(',');
+  const rifeMode=settings.cinemaRifeMode==='light'||settings.cinemaRifeMode==='parallel'?settings.cinemaRifeMode:'auto';
   const processing=rife?'rife':motion?'motion':rtx;
-  const args = ['--no-config','--vo=gpu-next,gpu,direct3d','--osc=yes','--geometry=80%x80%','--script-opts='+osc+',prism-processing='+processing,'--title=PrismPlay  ·  ${media-title}',
+  const args = ['--no-config','--vo=gpu-next,gpu,direct3d','--osc=yes','--geometry=80%x80%','--script-opts='+osc+',prism-processing='+processing+',prism-rifemode='+rifeMode,'--title=PrismPlay  ·  ${media-title}',
     '--input-ipc-server='+pipe,'--force-media-title='+title,'--cache=yes',
     '--demuxer-max-bytes='+memory+'MiB','--demuxer-readahead-secs='+plan.seconds,'--cache-secs='+plan.seconds,
     '--brightness='+brightness,'--contrast='+contrast,'--saturation='+saturation,'--sharpen='+sharpen,
     '--keep-open=no','--border='+(settings.cinemaBorder?'yes':'no'),'--window-dragging=yes','--auto-window-resize=no',
-    '--target-colorspace-hint=auto','--hdr-compute-peak=auto',
+    '--hdr-compute-peak=auto',
     '--demuxer-seekable-cache=yes','--demuxer-max-back-bytes='+Math.min(plan.back,memory/2)+'MiB',
     '--cache-pause-initial=no','--cache-pause-wait=1','--hr-seek=yes',
     '--hwdec='+(rtx!=='off'?'d3d11va':settings.hardwareAcceleration && !motion?'auto-copy':'no'),
     '--sub-auto=fuzzy','--slang=zh,chi,zho,chs,cht,en','--secondary-sid=no',
-    '--tone-mapping=auto','--deband='+(settings.cinemaDeband?'yes':'no')];
+    '--deband='+(settings.cinemaDeband?'yes':'no')];
+  if(/^https?:\/\//i.test(input)){
+    args.push('--network-timeout=15',
+      '--stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4,reconnect_max_retries=3');
+  }
   if(fs.existsSync(script))args.push('--script='+script);
   if(diskPath)args.push('--cache-on-disk=yes','--demuxer-cache-dir='+diskPath);
   if(preset==='eco')args.push('--scale=bilinear','--cscale=bilinear','--deband=no');
   if(preset==='anime')args.push('--deband=yes');
-  if (settings.cinemaSdr) args.push('--target-colorspace-hint=no','--target-trc=bt.1886','--target-prim=bt.709','--target-peak=100');
+  let sdr=!!settings.cinemaSdr, recovered=false, compat=false;
+  for(const [key,value] of Object.entries(displayOptions(sdr)))args.push('--'+key+'='+value);
   if (settings.cinemaSharpen) args.push('--sharpen=0.45');
   if (preset!=='eco' && settings.cinemaMotion==='display') args.push('--video-sync=display-resample','--interpolation=yes','--tscale=oversample');
-  if (settings.cinemaAudio==='night') args.push('--af=lavfi=[acompressor=threshold=0.08:ratio=5:makeup=2]');
-  if (settings.cinemaAudio==='voice') args.push('--af=lavfi=[equalizer=f=2000:t=q:w=1:g=4,alimiter=limit=0.95]');
+  if(settings.cinemaAudio==='night'||settings.cinemaAudio==='voice')args.push('--af='+audioFilters[settings.cinemaAudio]);
   if (Number.isFinite(start) && start>1) args.push('--start='+start.toFixed(2));
   const launchArgs=[...args,'--',input];
   const env={...process.env};
@@ -106,6 +111,8 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
     if (channel?.writable) channel.write(JSON.stringify({command})+'\n');
   };
   const commands = new Map<string,unknown[]>([
+    ['mute',['cycle','mute']],['louder',['add','volume',5]],['quieter',['add','volume',-5]],
+    ['back30',['seek',-30,'relative+exact']],['forward30',['seek',30,'relative+exact']],
     ['exit',['quit']],['stats',['script-binding','prism/diagnostics']],['toggle',['cycle','pause']], ['back',['seek',-5,'relative+exact']],
     ['forward',['seek',5,'relative+exact']], ['audio',['cycle','aid']],
     ['subtitle',['cycle','sid']], ['fullscreen',['cycle','fullscreen']]
@@ -118,33 +125,80 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
       parent.setFullScreen(!parent.isFullScreen());
       return;
     }
+    if(action==='enhancement:toggle'){
+      if(processing!=='off' && !(processing==='hdr' && sdr))send('script-message','prism-toggle-fx');
+      return;
+    }
+    if(action==='color:compat'||action==='color:restore'){
+      compat=action==='color:compat';
+      if(processing!=='off')send('script-message','prism-stop-fx');
+      sdr=compat || !!settings.cinemaSdr;
+      send('set_property','hwdec',compat?'no':rtx!=='off'?'d3d11va':settings.hardwareAcceleration && !motion?'auto-copy':'no');
+      for(const [key,value] of Object.entries(displayOptions(sdr)))send('set_property',key,value);
+      return;
+    }
+    if(action==='color:sdr'||action==='color:auto'){
+      compat=false;
+      sdr=action==='color:sdr';
+      if(sdr && processing==='hdr')send('script-message','prism-stop-fx');
+      for(const [key,value] of Object.entries(displayOptions(sdr)))send('set_property',key,value);
+      return;
+    }
+    if(action==='decode:software'||action==='decode:auto'){
+      compat=false;
+      if(rtx!=='off')send('script-message','prism-stop-fx');
+      send('set_property','hwdec',action==='decode:software'?'no':rtx!=='off'?'d3d11va':'auto-copy');
+      return;
+    }
     const command = commands.get(action) || cinemaCommand(action);
     if(command) send(...command);
   };
   // Bind exact seeks so nearby frames can be served from the demuxer's cache.
-  return new Promise<{time:number;duration:number;ready:boolean;ended:boolean;error?:string}>(resolve=>{
-    let noVideo: NodeJS.Timeout | undefined;
+  return new Promise<{time:number;duration:number;ready:boolean;ended:boolean;retryable?:boolean;error?:string}>(resolve=>{
+    let clockStarted=false;
     let haveOutput=false, haveFrame=false;
     let paused=false, buffering=false, ahead=0;
-    let ended=false,error:string|undefined,outputLost=0;
+    let ended=false,retryable=false,error:string|undefined,outputLost=0;
+    const frozen=frameMonitor();
+    let frameNumber=NaN,audioPts=NaN,pressure=0;
     const recover=()=>{
-      if(!ready || closed || ended || paused || buffering || (haveFrame && haveOutput)){
-        outputLost=0;return;
+      const expected=clockStarted && !closed && !ended && !paused && !buffering && !info.seeking;
+      const monitor=expected && ready && haveFrame && haveOutput && info['container-fps']>=5;
+      const stuck=frozen(monitor,frameNumber,audioPts);
+      frameNumber=audioPts=NaN;
+      if(monitor && channel?.writable){
+        for(const [id,name] of [[801,'estimated-frame-number'],[802,'audio-pts']])
+          channel.write(JSON.stringify({command:['get_property',name],request_id:id})+'\n');
       }
-      if(++outputLost===6){send('set_property','hwdec','no');send('video-reload')}
-      if(outputLost===24){error='视频输出中断';finish()}
+      const state=outputWatchdog(outputLost,ready,expected,haveFrame && haveOutput && !stuck);
+      outputLost=state.ticks;
+      if(state.retry){
+        recovered=true;
+        if(processing!=='off')send('script-message','prism-stop-fx');
+        send('set_property','hwdec','no');
+        // video-reload only handles external tracks. Restore the selected internal track.
+        send('set_property','vid','no');
+        send('set_property','vid',selectedVideo??'auto');
+      }
+      if(state.failed){error=ready?'视频输出中断':'视频输出异常';finish()}
     };
     const info:Record<string,any>={};
-    const observe=['estimated-vf-fps','vf','video-bitrate','audio-bitrate','cache-speed','video-format','hwdec-current','container-fps',
+    const observe=['speed','mute','af','sid','secondary-sid','sub-delay','audio-delay','sub-scale','sub-pos','deband','seeking','hwdec','estimated-vf-fps','vf','video-bitrate','audio-bitrate','cache-speed','video-format','hwdec-current','container-fps',
       'frame-drop-count','track-list','brightness','contrast','saturation','sharpen','volume'];
-    let ticks=0;
+    let ticks=0,lastPausedStatus='';
+    let selectedVideo:number|undefined;
     const statusTimer=setInterval(()=>{
       recover();
+      if(!closed && channel?.writable)
+        channel.write(JSON.stringify({command:['get_property','demuxer-cache-state'],request_id:803})+'\n');
       if(!closed && !parent.isDestroyed?.() && !parent.webContents?.isDestroyed() && ready){
         const rate=(info['video-bitrate']||0)+(info['audio-bitrate']||0);
         const speed=info['cache-speed']||0;
+        // Keep a larger window for 30 seconds after a stall, even between plan updates.
+        if(buffering)pressure=60;
+        else if(!paused && pressure>0)pressure--;
         if(++ticks%10===0 && rate>0){
-          const next=cachePlan(policy,rate,speed,buffering);
+          const next=cachePlan(policy,rate,speed,pressure>0);
           if(next.seconds!==plan.seconds){
             send('set_property','cache-secs',next.seconds);
             send('set_property','demuxer-readahead-secs',next.seconds);
@@ -155,12 +209,24 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
         const tracks=(info['track-list']||[]).filter((t:any)=>['audio','sub'].includes(t.type))
           .map((t:any)=>({id:t.id,type:t.type,selected:!!t.selected,label:[t.lang,t.title,t.codec].filter(Boolean).join(' · ')||String(t.id)}));
         const video=info['video-out-params'];
-        parent.webContents?.send('cinema:status',{embedded,outputFps:info['estimated-vf-fps']||0,
+        const status={embedded,sdr,compat,recovered,memoryLimit:memory,software:info['hwdec-current']==='no' || String(info.hwdec)==='no',
+          rate:info.speed??1,muted:!!info.mute,
+          audioMode:info.af?.some((f:any)=>f.label==='prismnight')?'night':
+            info.af?.some((f:any)=>f.label==='prismvoice')?'voice':'normal',
+          primarySub:Number(info.sid)||0,secondarySub:Number(info['secondary-sid'])||0,
+          subDelay:info['sub-delay']??0,audioDelay:info['audio-delay']??0,
+          subScale:info['sub-scale']??1,subPos:info['sub-pos']??100,deband:info.deband===true,
+          enhancement:processing,enhancementActive:!!info.vf?.some((f:any)=>f.label==='prismfx' && f.enabled!==false),
+          ranges:cachedRanges(info['demuxer-cache-state']?.['seekable-ranges'],duration,time,ahead),
+          outputFps:info['estimated-vf-fps']||0,
           rife:rife && info['estimated-vf-fps']>info['container-fps']*1.65 && !!info.vf?.some((f:any)=>f.name==='vapoursynth'&&f.enabled!==false),time,duration,paused,buffering,ahead,target:plan.seconds,
-          disk:diskActive,speed,tracks,decoder:info['hwdec-current']||'软件解码',fps:info['container-fps']||0,drops:info['frame-drop-count']||0,
+          disk:diskActive,speed,tracks,decoder:info['hwdec-current'] && info['hwdec-current']!=='no'?info['hwdec-current']:'软件解码',fps:info['container-fps']||0,drops:info['frame-drop-count']||0,
           video:[video?.w && video.w+'×'+video.h,info['video-format'],video?.gamma,video?.primaries].filter(Boolean).join(' · '),
           brightness:info.brightness||0,contrast:info.contrast||0,saturation:info.saturation||0,
-          sharpen:info.sharpen||0,volume:info.volume??100});
+          sharpen:info.sharpen||0,volume:info.volume??100};
+        const snapshot=paused?JSON.stringify(status):'';
+        if(!paused || snapshot!==lastPausedStatus)parent.webContents?.send('cinema:status',status);
+        lastPausedStatus=snapshot;
       }
     },500);
     const startup=setTimeout(()=>{if(!ready){error='连接超时';finish()}},45000);
@@ -169,13 +235,12 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
       closed=true;
       clearInterval(statusTimer);
       clearTimeout(startup);
-      clearTimeout(noVideo);
       parent.off('closed',finish);
       channel?.destroy();
       if(child && child.exitCode===null && !child.killed) child.kill();
       surface?.close();
       if(current===finish){current=undefined;transport=undefined;resizeHost=undefined;}
-      resolve({time,duration,ready,ended,error});
+      resolve({time,duration,ready,ended,error,...(retryable?{retryable:true}:{})});
     };
     current=finish;
     parent.once('closed',finish);
@@ -194,10 +259,11 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
         send('observe_property',5,'pause');
         send('observe_property',6,'paused-for-cache');
         send('observe_property',7,'demuxer-cache-duration');
-        if(diskPath)send('observe_property',8,'demuxer-cache-state');
         send('define-section','prism',
           ['RIGHT seek 5 relative+exact','LEFT seek -5 relative+exact','Shift+RIGHT seek 30 relative+exact',
            'Shift+LEFT seek -30 relative+exact',embedded?'F11 script-message prism-fullscreen':'F11 cycle fullscreen',embedded?'ESC script-message prism-exit':'ESC quit','TAB script-binding prism/diagnostics',
+           embedded?'f script-message prism-fullscreen':'f cycle fullscreen','m cycle mute','a cycle aid','s cycle sid',
+           'i script-binding prism/diagnostics','UP add volume 5','DOWN add volume -5',
            'b show-text "Cache: ${demuxer-cache-duration} s"','Ctrl+j cycle secondary-sid',
            'Ctrl+LEFT sub-seek -1','Ctrl+RIGHT sub-seek 1'].join('\n'),'force');
         send('enable-section','prism');
@@ -221,6 +287,12 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
           if(closed)return;
           try{
             const event=JSON.parse(row);
+            if(event.request_id===803){
+              event.event='property-change';
+              event.name='demuxer-cache-state';
+            }
+            if(event.request_id===801){frameNumber=Number.isFinite(event.data)?event.data:NaN;continue}
+            if(event.request_id===802){audioPts=Number.isFinite(event.data)?event.data:NaN;continue}
             if(embedded && event.event==='client-message' && event.args?.[0]==='prism-exit')transport?.('exit');
             if(event.event==='client-message' && event.args?.[0]==='prism-fullscreen' && embedded){
               parent.setFullScreen(!parent.isFullScreen());
@@ -229,16 +301,23 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
               ended=event.reason==='eof';
               if(event.reason==='error'){
                 const msg=String(event.file_error||'');
+                retryable=ready && time>0 && duration>time+2 && /^https?:\/\//i.test(input)
+                  && /network|loading|open|http|timeout/i.test(msg) && !/40[134]|denied/i.test(msg);
                 error=/403|401|denied/i.test(msg)?'链接已过期或无权访问':/network|loading|open|http/i.test(msg)?'读取失败，请检查网络或更换线路':'无法解码此视频';
               }
             }
             if(embedded && event.event==='end-file' && event.reason!=='redirect'){finish();return}
             if(event.event!=='property-change')continue;
             if(observe.includes(event.name)||event.name==='video-out-params')info[event.name]=event.data;
+            if(event.name==='track-list'){
+              const selection=event.data?.find((t:any)=>t.type==='video' && t.selected);
+              if(selection)selectedVideo=selection.id;
+            }
             if(event.name==='video-out-params')haveOutput=Boolean(event.data?.w && event.data?.h);
             if(event.name==='vo-configured')haveFrame=event.data===true;
             if(haveFrame && haveOutput)ready=true;
-            if(event.name==='demuxer-cache-state' && event.data?.['total-bytes']>0){
+            if(event.name==='demuxer-cache-state')info[event.name]=event.data;
+            if(diskPath && event.name==='demuxer-cache-state' && event.data?.['total-bytes']>0){
               const active=event.data['file-cache-bytes']>0;
               if(diskActive!==active || policy.cinemaDisk!==active){
                 diskActive=active;
@@ -255,7 +334,7 @@ export function playCinema(parent:BrowserWindow, url:string, title:string, start
             if(!Number.isFinite(event.data))continue;
             if(event.name==='time-pos'){
               time=event.data;
-              if(!ready && !noVideo)noVideo=setTimeout(()=>{if(!ready){error='视频输出异常';finish()}},12000);
+              clockStarted=true;
             }
             if(event.name==='duration')duration=event.data;
           }catch{continue;}

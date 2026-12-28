@@ -1,5 +1,6 @@
 import {sites, type SiteResult,type SiteHit} from '../shared/sites';
-import {parseVidHub,vidHubUrl} from './vidhub';
+import {catalogUrl,parsePublicCatalog,libvioEntries} from './publicCatalog';
+import {refreshVidHub,parseVidHub,vidHubUrl} from './vidhub';
 import {loadDirectory} from './siteDirectory';
 
 const links=new Map<string,string>();
@@ -7,7 +8,7 @@ const cache=new Map<string,{result:SiteResult;until:number}>();
 const origins:Record<string,string>={
   'libvio.host':'https://www.libvio.app/all.html',
   'kanju.ai':'https://kanju.ai/',
-  'www.jianoian.tv':'https://www.jianoian.tv/'
+  'www.jianpian15.com':'https://www.jianpian15.com/'
 };
 export function resolveSiteHit(key:string){return links.get(key)}
 const clean=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
@@ -32,7 +33,7 @@ export function parseCards(body:string,origin:string,term:string){
 }
 async function readPage(url:string,request:typeof fetch){
   const res=await request(url,{signal:AbortSignal.timeout(10000),redirect:'error'});
-  if(!res.ok || !res.body)throw Error('HTTP '+res.status);
+  if(!res.ok || !res.body){await res.body?.cancel();throw Error('HTTP '+res.status)}
   const reader=res.body.getReader(),decoder=new TextDecoder();
   let html='';
   try{
@@ -44,7 +45,28 @@ async function readPage(url:string,request:typeof fetch){
   }finally{await reader.cancel().catch(()=>{})}
   return html;
 }
-export async function searchSite(host:string,term:string,refresh:boolean,request:typeof fetch):Promise<SiteResult>{
+export function siteTransport(request:typeof fetch,proxy:string|undefined,direct:typeof fetch=fetch):typeof fetch{
+  return async (url,opts)=>{
+    try{return await request(url,opts)}
+    catch(err){
+      const local=/^(?:https?:\/\/|socks5:\/\/)?(?:localhost|127\.0\.0\.1):\d+\/?$/i.test(proxy?.trim()||'');
+      if(!local || !/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/i.test(String(err)) || opts?.signal?.aborted)throw err;
+      return direct(url,opts);
+    }
+  };
+}
+
+const running=new Map<string,Promise<SiteResult>>();
+export function searchSite(host:string,term:string,refresh:boolean,request:typeof fetch):Promise<SiteResult>{
+  if(typeof term!=='string')return Promise.reject(Error('未知来源'));
+  const key=host+'|'+clean(term.trim().slice(0,120));
+  const pending=running.get(key);
+  if(pending)return pending;
+  const task=querySite(host,term,refresh,request).finally(()=>running.delete(key));
+  running.set(key,task);
+  return task;
+}
+async function querySite(host:string,term:string,refresh:boolean,request:typeof fetch):Promise<SiteResult>{
   const site=sites.find(x=>x[0]===host);
   if(!site || typeof term!=='string')throw Error('未知来源');
   const q=term.trim().slice(0,120),id=host+'|'+clean(q);
@@ -52,14 +74,21 @@ export async function searchSite(host:string,term:string,refresh:boolean,request
   if(!refresh && prev && prev.until>Date.now())return prev.result;
   const start=Date.now();
   const result:SiteResult={host,label:site[1],hits:[],note:'',ms:0};
+  const search=catalogUrl(host,q);
+  if(search && q)result.searchKey='catalog:'+host+':'+q;
   try{
-    if(host==='iiice.cn'||host==='yinghe.tv'){
-      const dir=await loadDirectory(refresh);
+    if(search){
+      const html=await readPage(search,request);
+      result.hits=parsePublicCatalog(html,host,q);
+      result.note=result.hits.length?'站内检索':'未匹配到公开条目';
+    }else if(host==='iiice.cn'||host==='yinghe.tv'){
+      const dir=await loadDirectory(refresh,request);
       result.note='网站目录';
       result.hits=dir.entries.filter(e=>e.providers.includes(site[1])&&clean(e.title).includes(clean(q)))
         .map(e=>({title:e.title,key:e.url,kind:'directory'}));
       result.error=dir.errors.find(err=>err.startsWith(site[1]));
     }else if(host==='vidhub.tv'){
+      await refreshVidHub(request);
       const html=await readPage(vidHubUrl(q?'vidhub-search:'+q:'vidhub.tv'),request);
       result.hits=parseVidHub(html).filter(x=>clean(x.title).includes(clean(q))).map(x=>({title:x.title,key:'vidhub:'+x.id,kind:'page'}));
       result.note=q?'站内搜索':'首页片单';
@@ -67,12 +96,20 @@ export async function searchSite(host:string,term:string,refresh:boolean,request
     }else{
       const html=await readPage(origins[host],request);
       result.hits=parseCards(html,origins[host],q);
-      result.note=host==='libvio.host'?'官方地址页':result.hits.length?'首页片单':'网页入口 · 未提供可读取的片单';
+      if(host==='libvio.host')result.entries=libvioEntries(html);
+      result.note=host==='libvio.host'?'官方地址页':result.hits.length?'首页片单':'动态网页 · 请进入站点搜索';
     }
   }catch(e){
-    const msg=String(e);
-    result.error=/HTTP \d{3}/.exec(msg)?.[0]||(/timeout|abort/i.test(msg)?'请求超时':/ssl|cert/i.test(msg)?'证书连接失败':'连接失败');
+    const cause=(e as {cause?:{code?:string;message?:string}})?.cause;
+    const msg=[String(e),cause?.code,cause?.message].join(' ');
+    result.error=/HTTP \d{3}/.exec(msg)?.[0]||(/timeout|abort|timed_out/i.test(msg)?'请求超时':/ssl|cert/i.test(msg)?'证书连接失败':/proxy|tunnel/i.test(msg)?'代理连接失败':/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED/i.test(msg)?'域名解析失败':/redirect/i.test(msg)?'网站要求跳转':/ECONNRESET|CONNECTION_RESET/i.test(msg)?'连接被重置':/ECONNREFUSED|CONNECTION_REFUSED/i.test(msg)?'连接被拒绝':'连接失败');
     if(prev?.result.hits.length){result.hits=prev.result.hits;result.note='上次结果'}
+  }
+  for(const x of [...result.hits,...(result.entries||[])]){
+    if(x.key.startsWith('page:https://')){
+      links.set(x.key,x.key.slice(5));
+      if(links.size>5000)links.delete(links.keys().next().value!);
+    }
   }
   result.ms=Date.now()-start;
   if(cache.size>=96)cache.delete(cache.keys().next().value!);

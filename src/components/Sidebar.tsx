@@ -68,14 +68,14 @@ export const Sidebar: React.FC = () => {
           className="nav-switch"><PanelLeft size={17}/><span>导航</span></button>
         {PRIMARY_ITEMS.map(renderBtn)}
 
-        <div className="w-8 h-px bg-white/[0.07] my-2" />
+        <div className="nav-section">我的空间</div>
 
         {PERSONAL_ITEMS.map(renderBtn)}
       </div>
 
       {/* 底部：Alist 运行状态微灯 + 设置 */}
       <div className="flex flex-col items-center gap-2 w-full">
-        <button data-status
+        <button aria-label="查看云盘连接状态" data-status
           onClick={() => navigate('/settings')}
           title={alistStatus?.message || '点击配置本机 Alist 服务'}
           className="w-12 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] flex flex-col items-center gap-1 transition-colors"
@@ -90,7 +90,7 @@ export const Sidebar: React.FC = () => {
             }`}
           />
           <span className="text-[9px] text-zinc-400 leading-none">
-            {alistOnline ? 'Alist' : alistStarting ? '启动中' : '离线'}
+            {alistOnline ? 'AList 在线' : alistStarting ? '启动中' : 'AList 离线'}
           </span>
         </button>
 

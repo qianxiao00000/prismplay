@@ -1,6 +1,8 @@
 import { app, BrowserWindow, net, shell } from 'electron';
+import {portable} from '../startup';
+import {cancelRecovery,installerTemp, launchInstaller, snapshotConfig} from './installer';
 import { autoUpdater } from 'electron-updater';
-import {latest,verified,downloadFile,releases as RELEASES_PAGE,type Release,type RequestFile} from './updateFiles';
+import {prepareRollback,isNewStable,latest,verified,downloadFile,releases as RELEASES_PAGE,type Release,type RequestFile} from './updateFiles';
 import fs from 'fs';
 import path from 'path';
 import { storeService } from './storeService';
@@ -40,14 +42,6 @@ function formatFriendlyError(err: unknown): string {
   return firstLine || '检查更新失败，可重试或前往 Releases 页面下载';
 }
 
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
-  }
-  return 0;
-}
 
 function applyGithubProxy(rawUrl: string): string {
   const prefix = (storeService.getSettings().githubProxyUrl || '').trim();
@@ -130,7 +124,7 @@ class UpdaterService {
     this.downloadedInstallerPath=file;
     this.emit({status:'downloaded',version:release.version,installerPath:file,downloadUrl:release.url,
       percent:100,releaseNotes:release.notes,totalBytes:release.size,downloadedBytes:release.size,
-      message:'v'+release.version+' 已通过完整性校验，可安装更新'});
+      message:portable?'免安装 ZIP 已校验。解压到新目录试用，确认后再迁移 Data 文件夹，保留旧版以便回退。':'v'+release.version+' 已通过完整性校验，可安装更新'});
     return this.lastState;
   }
 
@@ -138,9 +132,9 @@ class UpdaterService {
     if(!silent)this.emit({status:'checking',message:'正在检查 GitHub 正式版…'});
     this.release=undefined;
     this.downloadedInstallerPath=null;
-    const release=await latest(this.routes());
+    const release=await latest(this.routes(),portable);
     const current=app.getVersion();
-    if(compareSemver(release.version,current)<=0){
+    if(!isNewStable(release.version,current)){
       const state:UpdateStatePayload={status:'not-available',version:current,message:'当前已是最新版本 v'+current};
       if(!silent)this.emit(state);
       return state;
@@ -149,7 +143,7 @@ class UpdaterService {
     const target=path.join(this.folder(),release.name);
     if(await verified(target,release))return this.ready(release,target);
     this.emit({status:'available',version:release.version,releaseNotes:release.notes,downloadUrl:release.url,
-      totalBytes:release.size,message:'发现新版本 v'+release.version+'，安装包约 '+Math.ceil(release.size/1048576)+' MB'});
+      totalBytes:release.size,message:'发现新版本 v'+release.version+(portable?'，免安装 ZIP 约 ':'，安装包约 ')+Math.ceil(release.size/1048576)+' MB'});
     return this.lastState;
   }
 
@@ -187,11 +181,11 @@ class UpdaterService {
       const urls=this.routes().map(request=>({request,url:release.url}));
       const accelerated=applyGithubProxy(release.url);
       if(accelerated!==release.url)urls.unshift({request:urls[0].request,url:accelerated});
-      else{
+      else if(!portable){
         const file=await this.tryDifferential(release);
         if(file)return this.ready(release,file);
       }
-      const file=await downloadFile(release,this.folder(),urls,(received,speed,index)=>{
+      const file=await downloadFile(release,this.folder(),[...urls,...urls],(received,speed,index)=>{
         const percent=Math.min(99,Math.floor(received*100/release.size));
         this.emit({...state,percent,downloadedBytes:received,speedBps:speed,
           message:received===release.size?'正在校验安装包…':!received && index?'连接失败，正在切换下载线路…':'正在下载 v'+release.version});
@@ -210,8 +204,20 @@ class UpdaterService {
         this.downloadedInstallerPath=null;
         throw Error('安装包已更改或丢失，请重新下载');
       }
-      const failed=await shell.openPath(file);
-      if(failed)throw Error('安装器未能启动，当前应用已保留。'+failed);
+      if(portable){
+        if(!file.endsWith('.zip'))throw Error('免安装版只能使用 ZIP 更新');
+        shell.showItemInFolder(file);
+        this.installPending=false;
+        return;
+      }
+      const temp=installerTemp([process.env.LOCALAPPDATA,app.getPath('userData'),app.getPath('temp')],release.size);
+      const dir=storeService.getDataDir();
+      const cache=path.join(process.env.LOCALAPPDATA||app.getPath('appData'),'prismplay-updater','installer.exe');
+      await prepareRollback(this.folder(),app.getVersion(),cache,this.routes()).catch(()=>undefined);
+      if(!await verified(file,release))throw Error('安装包校验失败，请重新下载');
+      snapshotConfig(dir,release.version);
+      try{await launchInstaller(file,temp)}
+      catch(error){cancelRecovery(dir);throw error}
       app.quit();
     }catch(err){
       this.installPending=false;

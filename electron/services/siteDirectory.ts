@@ -31,12 +31,12 @@ let expiry = 0;
 let pending: Promise<DirectoryResult> | undefined;
 export const knownSite = (url: string) => cached.entries.some(item => item.url === url);
 
-export function loadDirectory(refresh = false): Promise<DirectoryResult> {
+export function loadDirectory(refresh = false,request:typeof fetch=fetch): Promise<DirectoryResult> {
   if (pending) return pending;
   if (!refresh && Date.now() < expiry) return Promise.resolve(cached);
   pending = Promise.all(feeds.map(async ([name, url]) => {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(9000), redirect: 'error' });
+      const res = await request(url, { signal: AbortSignal.timeout(9000), redirect: 'error' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const items = parseDirectory(await res.text(), name);
       if (!items.length) throw new Error('未识别目录');

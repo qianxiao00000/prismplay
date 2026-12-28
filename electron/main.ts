@@ -1,6 +1,8 @@
+import {smoke,safe,failed,record} from './startup';
 import {
   app,
   BrowserWindow,
+  dialog,
   globalShortcut,
   Menu,
   nativeImage,
@@ -21,7 +23,7 @@ import { applyElectronProxy } from './services/proxyService';
 
 // 根据设置决定是否关闭硬件解码（需在 app.whenReady 前调用）
 const initialSettings = storeService.getSettings();
-if (!initialSettings.hardwareAcceleration) {
+if (!safe && !initialSettings.hardwareAcceleration) {
   app.disableHardwareAcceleration();
 }
 
@@ -294,6 +296,32 @@ function createWindow() {
 
   // 安全边界：禁止主渲染窗口被意外打开新窗口或跳转到不可信外部域名
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const window=mainWindow;
+  window.webContents.on('render-process-gone',(_,details)=>{
+    record('renderer exit '+details.reason);
+    if(smoke)app.exit(2);
+  });
+  window.webContents.once('did-finish-load',async()=>{
+    record('renderer loaded');
+    if(storeService.recoveredUpdate && !smoke){
+      record('restored configuration from verified update backup');
+      void dialog.showMessageBox(window,{
+        type:'info',title:'配置已恢复',message:'更新后的配置缺失或损坏，已恢复更新前的备份。'
+      });
+    }
+    if(!smoke)return;
+    try{
+      for(let n=0;n<60;n++){
+        const rendered=await window.webContents.executeJavaScript("Boolean(document.querySelector('main[data-app-ready=true]')?.innerText.trim())");
+        if(rendered){record('smoke passed');app.exit(0);return}
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      app.exit(3);
+    }catch(error){failed(error)}
+  });
+  window.webContents.on('did-fail-load',(_,code,_desc,_url,main)=>{
+    if(main && code!==-3)failed(new Error('页面加载失败 '+code));
+  });
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     const devUrl = process.env.VITE_DEV_SERVER_URL;
     const isAllowed =
@@ -359,6 +387,7 @@ function createWindow() {
   }
 
   // 自动更新静默检查 & Alist 状态推送绑定
+  if(safe)return;
   updaterService.init(mainWindow, storeService.getSettings().autoCheckUpdate);
   alistManager.init(mainWindow);
 }
@@ -378,7 +407,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     const bootSettings = storeService.getSettings();
-    await applyElectronProxy(bootSettings.proxyUrl);
+    if(!safe)await applyElectronProxy(bootSettings.proxyUrl).catch(err=>record('proxy',err));
     await webdavProxyService.ensureStarted();
 
     registerIpcHandlers({
@@ -397,6 +426,7 @@ if (!gotLock) {
     });
 
     createWindow();
+    if(safe)return;
     createTray();
     registerBossKey(bootSettings.bossKey);
 
@@ -404,7 +434,7 @@ if (!gotLock) {
     if (bootSettings.alistAutoStart && bootSettings.alistExePath) {
       void alistManager.start(bootSettings.alistExePath);
     }
-  });
+  }).catch(failed);
 
   app.on('before-quit', () => {
     isQuitting = true;

@@ -1,4 +1,30 @@
-const origin = 'https://vidhub2.top';
+let origin='https://vidhub3.top';
+let checkedUntil=0;
+let resolving:Promise<void>|undefined;
+export function vidHubOrigin(location:string){
+  try{
+    const u=new URL(location);
+    if(u.protocol==='https:' && /^vidhub[0-9]{1,3}\.top$/.test(u.host) &&
+      !u.username && !u.password && u.pathname==='/' && !u.search && !u.hash)return u.origin;
+  }catch{}
+  return '';
+}
+// Only use the canonical homepage redirect. Never probe mirror candidates.
+export function refreshVidHub(request:typeof fetch){
+  if(Date.now()<checkedUntil)return Promise.resolve();
+  return resolving??=(async()=>{
+    try{
+      const response=await request('https://vidhub.tv/',{redirect:'manual',signal:AbortSignal.timeout(3500)});
+      const next=vidHubOrigin(response.headers.get('location')||'');
+      await response.body?.cancel();
+      if(next && [301,302,307,308].includes(response.status)){
+        origin=next;
+        checkedUntil=Date.now()+3600000;
+      }
+    }catch{ /* keep last known homepage if redirect information is unavailable */ }
+    finally{if(!checkedUntil || checkedUntil<Date.now())checkedUntil=Date.now()+60000}
+  })().finally(()=>{resolving=undefined});
+}
 export function vidHubUrl(key: string) {
   if (key === 'vidhub.tv') return origin + '/';
   if (/^vidhub:\d{1,12}$/.test(key)) return origin + '/voddetail/' + key.slice(7) + '.html';
@@ -33,7 +59,7 @@ let expires = 0;
 let pending: Promise<typeof cache> | undefined;
 export function vidHubTitles(request: typeof fetch = fetch) {
   if (Date.now() < expires) return Promise.resolve(cache);
-  return pending ??= request(origin, { signal: AbortSignal.timeout(10000), redirect: 'error' })
+  return pending ??= refreshVidHub(request).then(()=>request(origin, { signal: AbortSignal.timeout(10000), redirect: 'error' }))
     .then(async response => {
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const titles = parseVidHub(await response.text());

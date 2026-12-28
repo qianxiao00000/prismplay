@@ -2,7 +2,7 @@ import type {SiteResult} from './sites';
 import type {LibraryItemWithEpisodes,RouteItem} from './types';
 import type {SubscriptionResult} from '../services/subscriptions';
 type Entry={id:string;title:string;year?:string|number};
-type Group={title:string;year:string;local:LibraryItemWithEpisodes[];routes:RouteItem[];
+type Group={identity:string;title:string;year:string;local:LibraryItemWithEpisodes[];routes:RouteItem[];
   refs:Map<string,string>;pages:Map<string,string>};
 export interface Props{
   term:string;onlySites:boolean;library:LibraryItemWithEpisodes[];feeds:SubscriptionResult[];
@@ -19,11 +19,18 @@ export function groupSources({library,feeds,catalog,online}:Props,results:Record
       const key=alias.get(canonical(title))||canonical(title),years=names.get(key)||new Set<string>();
       years.add(String(year));names.set(key,years);
     };
+    const realTitles=new Set(library.map(x=>canonical(x.title)));
+    const localIds=new Map<string,Set<string>>();
     for(const x of library){
       collect(x.title,x.year);
+      const edition=canonical(x.title)+':'+(x.year||'');
+      const ids=localIds.get(edition)??new Set<string>();
+      ids.add((x.mediaType||'')+':'+(x.tmdbId||''));
+      localIds.set(edition,ids);
       for(const other of [x.originalTitle,...(x.aliases||[])]){
         if(!other)continue;
         const k=canonical(other),v=canonical(x.title);
+        if(realTitles.has(k))continue;
         alias.set(k,alias.has(k)&&alias.get(k)!==v?'':v);
       }
     }
@@ -31,16 +38,18 @@ export function groupSources({library,feeds,catalog,online}:Props,results:Record
     for(const r of Object.values(results))for(const x of r.hits)if(x.kind==='page')collect(x.title,x.year);
     for(const x of catalog)collect(x.title,x.year);
     for(const r of feeds)for(const x of r.films)collect(x.title,x.year);
-    const group=(title:string,year?:string|number)=>{
+    const group=(title:string,year?:string|number,local?:LibraryItemWithEpisodes)=>{
       const n=canonical(title),name=alias.get(n)||n;
       const years=names.get(name);
       const y=String(year||(years?.size===1?[...years][0]:''));
-      const id=name+':'+y;
-      const item:Group=index.get(id)||{title,year:y,local:[],routes:[],refs:new Map(),pages:new Map()};
+      const edition=name+':'+y;
+      const split=(localIds.get(edition)?.size||0)>1;
+      const id=split && local ? edition+':'+(local.mediaType||'')+':'+(local.tmdbId||'') : edition;
+      const item:Group=index.get(id)||{identity:id,title,year:y,local:[],routes:[],refs:new Map(),pages:new Map()};
       if(name)index.set(id,item);
       return item;
     };
-    for(const x of library)group(x.title,x.year).local.push(x);
+    for(const x of library)group(x.title,x.year,x).local.push(x);
     for(const r of feeds)for(const x of r.films){
       const g=group(x.title,x.year);
       for(const route of x.routes)if(!g.routes.some(t=>t.episodes.length===route.episodes.length &&

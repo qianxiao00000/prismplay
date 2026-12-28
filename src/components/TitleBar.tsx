@@ -126,7 +126,7 @@ export const TitleBar: React.FC<{ onOpenSpotlight?: () => void }> = ({ onOpenSpo
                 }
               }}
               placeholder="搜索片库影片、演员，或拖入本地视频播放…"
-              className="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              className="min-w-0 flex-1 mr-2 text-ellipsis bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
             />
             {query ? (
               <button

@@ -15,10 +15,11 @@ import { Player } from '@/pages/Player';
 import { Library } from '@/pages/Library';
 import { Settings } from '@/pages/Settings';
 import { FileBrowser } from '@/pages/FileBrowser';
+import {StartupView} from '@/components/CinemaArt';
 import { ResourceCatalog } from '@/pages/ResourceCatalog';
 
 const AppShell: React.FC = () => {
-  const {settings}=useApp();
+  const {settings,ready,startupError,retryStartup}=useApp();
   useEffect(()=>{
     document.documentElement.dataset.theme=settings.theme||'ice';
     document.documentElement.dataset.motion=settings.reduceMotion?'off':'on';
@@ -102,8 +103,8 @@ const AppShell: React.FC = () => {
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar />
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-          <Routes>
+        <main data-app-ready={ready} className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          {!ready?<StartupView error={startupError} retry={retryStartup}/>:<Routes>
             <Route path="/" element={<Home key="home" />} />
             <Route path="/library" element={<Home key="library" library />} />
             <Route path="/search" element={<Search />} />
@@ -116,7 +117,7 @@ const AppShell: React.FC = () => {
             <Route path="/resources" element={<ResourceCatalog />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          </Routes>}
         </main>
       </div>
 

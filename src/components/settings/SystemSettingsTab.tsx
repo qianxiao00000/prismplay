@@ -77,7 +77,7 @@ export const SystemSettingsTab: React.FC = () => {
                 className="h-8 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-medium text-white flex items-center gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                安装并重启
+                {updateState.installerPath?.endsWith('.zip')?'定位免安装包':'启动安装器'}
               </button>
             )}
 
@@ -166,6 +166,7 @@ export const SystemSettingsTab: React.FC = () => {
           </div>
         </div>
 
+        <p className="text-xs text-zinc-400">应用内安装更新前，会在当前数据目录保留一份完整配置 prismplay-before-update.json，可通过导入备份恢复。含账号和密钥，请勿分享。安装版回退时，可在 %APPDATA%\prismplay\updates\rollback 下查找对应版本的安装包或 GitHub 下载入口。</p>
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
             <input

@@ -35,3 +35,31 @@ test('match alternate titles without merging remakes across years',()=>{
   const rows=parseFeed({...m,type:'json_api'},body,base,'EXAMPLE 2021');
   assert.deepEqual(rows.map(x=>x.year),['2021']);
 });
+
+const {nextRoute,episodeIdentity,phoneticKey,routeQuality}=require('../dist-electron/shared/searchPolicy')
+const {pinyin}=require('pinyin-pro')
+test('Chinese search supports pinyin, initials and sequel digits',()=>{
+  const toKey=name=>phoneticKey(name,s=>pinyin(s,{type:'array',toneType:'none'}))
+  assert.equal(toKey('流浪地球2'),'liulangdiqiu2 lldq2')
+  assert.ok(toKey('星际穿越').includes('xjcy'))
+})
+test('failover respects season, episode, duplicate addresses and previous attempts',()=>{
+  const route=(id,title,quality='')=>({id,routeName:id,quality,episodes:[{title,url:id}]})
+  const list=[route('a','S01E02'),route('b','S02E02'),route('c','S01E02','4K'),route('d','S01E02','1080p')]
+  list[2].episodes.unshift({title:'S01E01',url:'first'})
+  const first=list[0].episodes[0]
+  assert.equal(episodeIdentity(first),episodeIdentity({title:'第2集',seasonNumber:1}))
+  assert.equal(routeQuality(list[2]),2160)
+  const pick=(failed=[],speeds={})=>nextRoute(list,0,first,new Set(failed),speeds)
+  assert.equal(pick().j,1)
+  assert.equal(pick().i,2)
+  assert.equal(pick([],{d:{ok:true,latencyMs:8}}).i,3)
+  assert.equal(pick(['c'],{d:{ok:false}}),undefined)
+  list[3].episodes[0].url='a'
+  assert.equal(pick(['c']),undefined)
+})
+test('duplicate movie entries are ambiguous and must never auto-switch',()=>{
+  const ep={title:'播放',url:'a'}
+  const routes=[{id:'one',episodes:[ep]},{id:'two',episodes:[{...ep,url:'b'},{...ep,url:'c'}]}]
+  assert.equal(nextRoute(routes,0,ep,new Set(),{}),undefined)
+})

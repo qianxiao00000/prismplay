@@ -13,6 +13,7 @@ import { posterCacheService } from './posterCacheService';
 import { ProxyStreamStats } from '../shared/types';
 
 interface StreamSession {
+  server?:SourceConfig;
   sourceId: string;
   rawUrl: string;
   createdAt: number;
@@ -481,6 +482,24 @@ class WebDavProxyService {
     });
   }
 
+  async publishServerStream(source:SourceConfig, rawUrl:string){
+    if(!source.id.startsWith('server:') || !sameOrigin(source.url,rawUrl))throw Error('无效媒体地址');
+    const port=await this.ensureStarted();
+    const token=crypto.createHash('sha256').update(source.id+'::'+rawUrl).digest('hex');
+    this.sessions.set(token,{sourceId:source.id,rawUrl,server:source,createdAt:Date.now()});
+    return 'http://127.0.0.1:'+port+'/stream/'+token+'.mkv';
+  }
+
+  revokeServer(id:string){
+    for(const [token,s] of this.sessions){
+      if(s.server?.id===id){
+        this.sessions.delete(token);
+        this.hotRegionCache.delete(id+'::'+s.rawUrl);
+        this.redirectCache.delete(id+'::'+s.rawUrl);
+      }
+    }
+  }
+
   async createPlayableProxyUrl(sourceId: string, rawUrl: string): Promise<string> {
     const port = await this.ensureStarted();
     const token = crypto
@@ -873,7 +892,7 @@ class WebDavProxyService {
       return;
     }
 
-    const source = storeService.getSources().find((s) => s.id === session.sourceId);
+    const source = session.server ?? storeService.getSources().find((s) => s.id === session.sourceId);
     const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     const parsedRange = method === 'GET' ? parseRangeHeader(rangeHeader) : null;

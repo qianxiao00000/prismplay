@@ -82,7 +82,10 @@ export async function readFeed(source: SourceConfig, query: string, request: typ
       if (query) url.searchParams.set('wd', splitTerm(query).title);
     }
     const response = await request(url, { signal: AbortSignal.timeout(10000), headers: source.headers });
-    if (!response.ok || !response.body) throw Error('HTTP ' + response.status);
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw Error('HTTP ' + response.status);
+    }
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -98,7 +101,14 @@ export async function readFeed(source: SourceConfig, query: string, request: typ
     const films = parseFeed(source, Buffer.concat(chunks).toString('utf8').trim(), response.url, query);
     return { name: source.name, films, ms: Date.now() - start };
   } catch (e) {
-    return { name: source.name, films: [], ms: Date.now() - start,
-      error: e instanceof SyntaxError ? 'JSON 格式错误' : (e as Error).message };
+    const cause=(e as {cause?:{code?:string;message?:string}})?.cause;
+    const reason=[String(e),cause?.code,cause?.message].join(' ');
+    const error=e instanceof SyntaxError?'JSON 格式错误':
+      /proxy|tunnel/i.test(reason)?'代理连接失败':
+      /timeout|timed_out|abort/i.test(reason)?'订阅超时':
+      /cert|ssl/i.test(reason)?'证书连接失败':
+      /ENOTFOUND|NAME_NOT_RESOLVED/i.test(reason)?'域名解析失败':
+      /^(HTTP \d{3}|订阅超过 8 MB|缺少 M3U 标头|需要 JSON 数组或 list|未发现可识别的 HTTP\(S\) 播放地址)$/.test((e as Error).message)?(e as Error).message:'订阅连接失败';
+    return { name: source.name, films: [], ms: Date.now() - start,error };
   }
 }

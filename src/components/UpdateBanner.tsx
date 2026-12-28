@@ -33,7 +33,7 @@ export const UpdateBanner: React.FC = () => {
               </span>
             )}
             {updateState.status === 'downloaded' && (
-              <span className="text-emerald-400">安装包已下载就绪</span>
+              <span className="text-emerald-400">{updateState.installerPath?.endsWith('.zip')?'免安装 ZIP 已校验':'安装包已下载就绪'}</span>
             )}
           </div>
           {updateState.releaseNotes && (
@@ -81,7 +81,7 @@ export const UpdateBanner: React.FC = () => {
             className="px-3.5 py-1 rounded-full bg-emerald-500 hover:bg-emerald-400 text-white font-medium flex items-center gap-1.5 transition-colors shadow-sm"
           >
             <RefreshCw className="w-3 h-3" />
-            安装并重启
+            {updateState.installerPath?.endsWith('.zip')?'定位免安装包':'启动安装器'}
           </button>
         )}
 

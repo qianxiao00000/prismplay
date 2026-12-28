@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import {recoverConfig} from './installer';
 import Store from 'electron-store';
 import fs from 'fs';
 import path from 'path';
@@ -79,6 +80,7 @@ class StoreService {
   private bootstrapStore: Store<BootstrapSchema>;
   private dataStore: Store<StoreSchema>;
 
+  readonly recoveredUpdate:boolean;
   constructor() {
     this.bootstrapStore = new Store<BootstrapSchema>({
       name: 'prismplay-bootstrap',
@@ -86,7 +88,9 @@ class StoreService {
         customDataDir: '',
       },
     });
-    this.dataStore = this.createDataStore(this.bootstrapStore.get('customDataDir'));
+    const configured=this.bootstrapStore.get('customDataDir')?.trim();
+    this.recoveredUpdate=!!app.isPackaged && recoverConfig(configured || app.getPath('userData'),app.getVersion());
+    this.dataStore = this.createDataStore(configured);
   }
 
   private createDataStore(customDir?: string): Store<StoreSchema> {

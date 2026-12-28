@@ -34,7 +34,7 @@ mp.add_forced_key_binding('SPACE','temporary-speed',function(e)
     if e.event=='down' then
         timer=mp.add_timeout(0.35,function()
             original=num('speed',1)
-            mp.set_property_number('speed',math.max(2,original))
+            mp.set_property_number('speed',math.max(3,original))
             mp.osd_message('临时倍速  ×'..get('speed'),1)
         end)
     elseif e.event=='up' and timer then
@@ -53,18 +53,22 @@ mp.add_key_binding('WHEEL_UP','louder',function() mp.command('osd-auto add volum
 mp.add_key_binding('WHEEL_DOWN','quieter',function() mp.command('osd-auto add volume -3') end)
 
 -- Add at most one filter after the input video format is known.
-local opts = {processing='off'}
+local opts = {processing='off', rifemode='auto'}
 require('mp.options').read_options(opts,'prism')
-local enhanced = false
-local function reset_filter()
+local light = opts.rifemode=='light'
+local enhanced, monitor, pending = false, nil, nil
+local function reset_filter(reason)
+    if pending then pending:kill(); pending=nil end
+    if monitor then monitor:kill(); monitor=nil end
     if not enhanced then return end
     enhanced=false
     mp.commandv('vf','remove','@prismfx')
-    mp.osd_message('增强不可用或丢帧过多，已恢复原画',3)
+    mp.osd_message(reason or '增强不可用或丢帧过多，已恢复原画',3)
 end
-mp.register_event('file-loaded',function()
-    if opts.processing=='off' then return end
-    mp.add_timeout(0.8,function()
+local function start_filter()
+    if opts.processing=='off' or enhanced or pending then return end
+    pending=mp.add_timeout(0.8,function()
+        pending=nil
         local width,height=num('width',0),num('height',0)
         local gamma=get('video-params/gamma','')
         local sdr=gamma=='bt.1886' or gamma=='srgb' or gamma=='bt.709' or gamma=='gamma2.2'
@@ -72,14 +76,16 @@ mp.register_event('file-loaded',function()
         local filter
         if width<1 or height<1 then return end
         if opts.processing=='rife' and sdr and width<=1920 and height<=1080 and fps>0 and fps<=30 then
+            if not os.getenv('PRISM_AI') then mp.osd_message('RIFE 组件未就绪',2);return end
             local script=os.getenv('PRISM_AI'):gsub('\\','/')..'/prism.vpy'
-            filter='vapoursynth=file=%'..#script..'%'..script..':buffered-frames=4:concurrent-frames=2'
+            local queue=light and ':buffered-frames=2:concurrent-frames=1' or ':buffered-frames=4:concurrent-frames=2'
+            filter='vapoursynth=file=%'..#script..'%'..script..queue
         elseif opts.processing=='motion' and sdr and width<=1280 and height<=720 and fps>0 and fps<=30 then
             filter='lavfi=[format=yuv420p,minterpolate=fps=48:mi_mode=mci:me=ds:search_param=8]'
         elseif get('hwdec-current')=='d3d11va' and sdr then
             if opts.processing=='super' and width<=1920 and height<=1080 then
                 filter='d3d11vpp=scale=2:scaling-mode=nvidia'
-            elseif opts.processing=='hdr' then
+            elseif opts.processing=='hdr' and get('target-trc')~='bt.1886' then
                 filter='d3d11vpp=nvidia-true-hdr=yes'
             end
         end
@@ -96,12 +102,37 @@ mp.register_event('file-loaded',function()
             mp.add_timeout(0.18,function() mp.set_property_bool('pause',false) end)
         end
         local last=num('frame-drop-count',0)
-        local warmup=opts.processing=='rife' and 4 or 1
-        mp.add_periodic_timer(3,function()
+        local warmup, slow = 2, 0
+        monitor=mp.add_periodic_timer(1,function()
             local now=num('frame-drop-count',0)
-            if warmup>0 then warmup=warmup-1;last=now;return end
-            if enhanced and not mp.get_property_bool('seeking') and (now-last>15 or math.abs(num('avsync',0))>0.45) then reset_filter() end
+            local dropped=now-last
             last=now
+            if mp.get_property_bool('pause') or mp.get_property_bool('seeking') or mp.get_property_bool('paused-for-cache') then
+                slow=0
+                warmup=1
+                return
+            end
+            if warmup>0 then warmup=warmup-1;return end
+            if dropped>=5 or math.abs(num('avsync',0))>0.35 then slow=slow+1 else slow=0 end
+            if slow>=2 then
+                if opts.processing=='rife' and opts.rifemode=='auto' and not light then
+                    light=true
+                    reset_filter('持续掉帧或音画不同步，切换到低占用插帧')
+                    start_filter()
+                else
+                    reset_filter('持续掉帧或音画不同步，已关闭画面增强')
+                end
+            end
         end)
     end)
-end)
+end
+local function stop_filter()
+    reset_filter('已关闭画面增强')
+end
+local function toggle_filter()
+    if enhanced or pending then stop_filter() else start_filter() end
+end
+mp.register_event('file-loaded',start_filter)
+mp.register_script_message('prism-toggle-fx',toggle_filter)
+mp.register_script_message('prism-stop-fx',stop_filter)
+mp.add_key_binding('Ctrl+g','toggle-enhancement',toggle_filter)

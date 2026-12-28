@@ -1,8 +1,11 @@
+import {stat as statFile,statfs} from 'node:fs/promises';
+import {join as joinPath} from 'node:path';
 import { app, BrowserWindow, clipboard, ipcMain, Menu, session } from 'electron';
 import { sites } from '../shared/sites';
 import { knownSite, loadDirectory } from '../services/siteDirectory';
-import { searchSite,resolveSiteHit } from '../services/siteSearch';
-import { vidHubTitles, vidHubUrl } from '../services/vidhub';
+import { searchSite,resolveSiteHit,siteTransport } from '../services/siteSearch';
+import {catalogTarget} from '../services/publicCatalog';
+import { refreshVidHub, vidHubTitles, vidHubUrl } from '../services/vidhub';
 import {
   AppSettings,
   FavoriteItem,
@@ -14,6 +17,7 @@ import {
 import { sourceManager } from '../services/sourceManager';
 import { playCinema, closeCinema, controlCinema, setCinemaBounds } from '../services/cinema';
 import { net } from 'electron';
+import { mediaServers } from '../services/mediaServers';
 import { readFeed } from '../services/subscriptions';
 import { RouteSpeedTarget, testRoutesSpeed } from '../services/speedTest';
 import { tencentSheetService } from '../services/tencentSheetService';
@@ -143,6 +147,19 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   ipcMain.handle('cinema:close', event => {
     if (controls.getWindow()?.webContents === event.sender) closeCinema();
   });
+  ipcMain.handle('app:runtimeReport',async event=>{
+    if(event.sender!==controls.getWindow()?.webContents)throw Error('无效窗口');
+    const root=app.isPackaged?joinPath(process.resourcesPath,'player'):joinPath(__dirname,'../../release/player');
+    const files=[['MPV','mpv.exe'],['内嵌播放器','libmpv-2.dll'],['播放控制','prism.lua'],['RIFE 脚本','ai/prism.vpy'],['RIFE 插件','ai/rife.dll']];
+    const rows=await Promise.all(files.map(async ([name,file])=>{
+      const target=!app.isPackaged && file==='prism.lua'?joinPath(__dirname,'../../electron/player/prism.lua'):joinPath(root,file);
+      const valid=await statFile(target).then(x=>x.isFile()&&x.size>0,()=>false);
+      return [name,valid?'文件就绪':'缺失或无法读取'];
+    }));
+    const free=await statfs(app.getPath('userData')).then(x=>(x.bavail*x.bsize/1073741824).toFixed(1)+' GiB',()=>'无法读取');
+    return [['PrismPlay',app.getVersion()],['Electron',process.versions.electron],['运行环境',process.platform+' / '+process.arch],
+      ['数据盘可用空间',free],...rows];
+  });
   ipcMain.handle('app:diagnose', async event => {
     if (event.sender !== controls.getWindow()?.webContents) throw Error('无效窗口');
     return Promise.all([
@@ -150,7 +167,7 @@ export function registerIpcHandlers(controls: MainWindowControls) {
       ['GitHub 更新','https://api.github.com/repos/qianxiao00000/prismplay/releases/latest'],
       ['TMDB 服务','https://www.themoviedb.org/'],
       ['QuanPan 首页','https://quanpan.xyz/'],
-      ['VidHub 首页','https://vidhub2.top/']
+      ['VidHub 首页',vidHubUrl('vidhub.tv')]
     ].map(async ([name,url])=>{
       const start=Date.now();
       let route='未知';
@@ -166,30 +183,42 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
   ipcMain.handle('app:getVersion', () => app.getVersion());
   const siteWindows = new Map<string, BrowserWindow>();
+  const siteRequest=()=>siteTransport((url,opts)=>net.fetch(String(url),opts),storeService.getSettings().proxyUrl);
+  // Reuse only VidHub's own in-memory session after the user opens its window.
+  const visitedSites=new Set<string>();
+  const vidHubRequest=():typeof fetch=>(url,opts)=>{
+    const host=new URL(String(url)).host;
+    if(host===new URL(vidHubUrl('vidhub.tv')).host && visitedSites.has(host)){
+      const isolated=session.fromPartition('site-'+host);
+      return isolated.fetch(String(url),opts);
+    }
+    return siteRequest()(url,opts);
+  };
   ipcMain.handle('app:searchSite',(event,host:string,term:string,refresh:boolean)=>{
     if(event.sender!==controls.getWindow()?.webContents)throw Error('无效窗口');
-    return searchSite(host,term,refresh,(url,opts)=>net.fetch(String(url),opts));
+    return searchSite(host,term,refresh,host==='vidhub.tv'?vidHubRequest():siteRequest());
   });
   ipcMain.handle('app:vidHubTitles', event => {
     if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
-    return vidHubTitles((url, opts) => net.fetch(String(url), opts));
+    return vidHubTitles(vidHubRequest());
   });
   ipcMain.handle('app:directory', (event, refresh) => {
     if (event.sender !== controls.getWindow()?.webContents) throw new Error('无效窗口');
-    return loadDirectory(refresh === true);
+    return loadDirectory(refresh === true,siteRequest());
   });
   ipcMain.handle('app:openSite', async (event, target: string) => {
     const parent = controls.getWindow();
     if (!parent || event.sender !== parent.webContents) return false;
     if (typeof target !== 'string') return false;
+    if(vidHubUrl(target))await refreshVidHub(siteRequest());
     const home = target === 'libvio.host' ? 'https://www.libvio.app/all.html'
-      : resolveSiteHit(target) || vidHubUrl(target) || (sites.some(([h]) => h === target) ? 'https://' + target + '/' : knownSite(target) ? target : '');
+      : catalogTarget(target) || resolveSiteHit(target) || vidHubUrl(target) || (sites.some(([h]) => h === target) ? 'https://' + target + '/' : knownSite(target) ? target : '');
     if (!home) return false;
     const host = new URL(home).host;
     let win = siteWindows.get(host);
     if (win && !win.isDestroyed()) {
       win.show();
-      if (win.webContents.getURL() === home) return true;
+      win.focus();
     } else {
       const isolated = session.fromPartition('site-' + host);
       isolated.setPermissionRequestHandler((_wc, _permission, reply) => reply(false));
@@ -218,15 +247,21 @@ export function registerIpcHandlers(controls: MainWindowControls) {
       });
       view.setMenu(Menu.buildFromTemplate([
         { label: '后退', accelerator: 'Alt+Left', click: () => wc.goBack() },
-        { label: '首页', click: () => visit(host === 'vidhub2.top' ? vidHubUrl('vidhub.tv') : home) },
+        { label: '首页', click: () => visit(host === new URL(vidHubUrl('vidhub.tv')).host ? vidHubUrl('vidhub.tv') : home) },
         { label: '刷新', role: 'reload' },
         { label: '复制网址', click: () => clipboard.writeText(wc.getURL()) }
       ]));
       wc.on('did-navigate', (_event, url) => view.setTitle(new URL(url).host));
       view.on('page-title-updated', e => e.preventDefault());
     }
+    await applyElectronProxy(storeService.getSettings().proxyUrl,win.webContents.session);
+    if(win.isDestroyed())return false;
+    visitedSites.add(host);
     let failed = false;
-    const check = (_event: Electron.Event, _url: string, status: number) => { failed = status >= 400; };
+    const check = (_event: Electron.Event, _url: string, status: number) => {
+      // Keep interactive authentication and challenge pages visible.
+      failed=status>=400 && ![401,403,429].includes(status);
+    };
     const contents = win.webContents;
     contents.on('did-navigate', check);
     try {
@@ -253,6 +288,7 @@ export function registerIpcHandlers(controls: MainWindowControls) {
     }
     if (typeof patch.proxyUrl === 'string') {
       await applyElectronProxy(updated.proxyUrl);
+      await Promise.all([...visitedSites].map(host=>applyElectronProxy(updated.proxyUrl,session.fromPartition('site-'+host))));
     }
     return updated;
   });
@@ -357,11 +393,27 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   });
 
   // ---- 数据源测通、预加载与测速（主进程执行）----
+  ipcMain.handle('servers:list',event=>{
+    if(event.sender!==controls.getWindow()?.webContents)throw Error('无效窗口');
+    return mediaServers.list();
+  });
+  ipcMain.handle('servers:connect',(event,kind,address,token)=>{
+    if(event.sender!==controls.getWindow()?.webContents)throw Error('无效窗口');
+    return mediaServers.connect(kind,address,token,fetch);
+  });
+  ipcMain.handle('servers:disconnect',(event,id:string)=>{
+    if(event.sender!==controls.getWindow()?.webContents)throw Error('无效窗口');
+    mediaServers.disconnect(id);
+    webdavProxyService.revokeServer(id);
+  });
   ipcMain.handle('sources:feeds', (event, query: string, id?: string) => {
     if (event.sender !== controls.getWindow()?.webContents) throw Error('无效窗口');
+    if(id?.startsWith('server:')){
+      return mediaServers.search(id,query,fetch,(source,url)=>webdavProxyService.publishServerStream(source,url)).then(row=>[row]);
+    }
     const feeds = storeService.getAll().sources.filter(s =>
       (s.type === 'm3u' || s.type === 'json_api') && (id ? s.id === id : s.enabled));
-    return Promise.all(feeds.map(s => readFeed(s, query.trim().slice(0, 150), (url, opts) => net.fetch(String(url), opts))));
+    return Promise.all(feeds.map(s => readFeed(s, query.trim().slice(0, 150), siteRequest())));
   });
   ipcMain.handle('sources:test', async (_e, source: SourceConfig) => {
     return sourceManager.testSource(source);

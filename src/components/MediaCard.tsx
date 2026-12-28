@@ -1,3 +1,4 @@
+import {viewingPlan} from '@shared/viewing';
 import React from 'react';
 import { Film, Play } from 'lucide-react';
 import { AggregatedMediaItem, HistoryItem } from '@/types/media';
@@ -7,6 +8,8 @@ export const ContinueWatchCard: React.FC<{
   item: HistoryItem;
   onResume: (item: HistoryItem) => void;
 }> = ({ item, onResume }) => {
+  const route=item.routes?.find(r=>r.id===item.routeId);
+  const plan=viewingPlan(route,item);
   const pct =
     item.duration > 0
       ? Math.min(100, Math.max(2, Math.round((item.currentTime / item.duration) * 100)))
@@ -48,7 +51,7 @@ export const ContinueWatchCard: React.FC<{
             {item.title}
           </div>
           <div className="text-[11px] text-zinc-300/90 mt-0.5 truncate tabular-nums">
-            {epLabel} · {formatRemainingMinutes(item.currentTime, item.duration)}
+            {plan.next?'接下来 · '+route?.episodes[plan.index]?.title:plan.complete?'已看完 · 重新播放':epLabel+' · '+formatRemainingMinutes(item.currentTime,item.duration)}
           </div>
         </div>
 
