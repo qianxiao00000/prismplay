@@ -1,14 +1,11 @@
+import {PlaybackTabs} from './PlaybackControls';
 import React, { useState } from 'react';
 import {
   Check,
-  Clock,
   FastForward,
   Moon,
   RotateCcw,
-  Sliders,
-  Subtitles,
   Upload,
-  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -121,31 +118,7 @@ export const SubtitleVideoMenu: React.FC<SubtitleVideoMenuProps> = ({
   return (
     <div className="quality-drawer absolute right-6 bottom-[112px] w-96 max-w-[94%] rounded-2xl glass-panel shadow-glass z-[85] overflow-hidden text-xs">
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.08]">
-        <div className="flex items-center gap-1">
-          {[
-            { id: 'subtitle', label: '字幕', icon: Subtitles },
-            { id: 'video', label: '画面', icon: Sliders },
-            { id: 'audio', label: '音频/音轨', icon: Volume2 },
-            { id: 'timer', label: '跳过/定时', icon: Clock },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setTab(item.id as typeof tab)}
-                className={`px-2 py-1 rounded-lg flex items-center gap-1 transition-colors ${
-                  active
-                    ? 'bg-sky-500/20 text-sky-300 font-medium'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
+        <PlaybackTabs tab={tab} select={setTab} timer/>
         <button
           onClick={onClose}
           className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08]"

@@ -618,6 +618,9 @@ export interface ProxyStreamStats {
 }
 
 export interface CinemaStatus {
+  pointerActivity?:number;
+  subtitleStyle?:string;
+  preview?:{bucket:number;url:string};
   ranges:{start:number;end:number}[];
   sdr:boolean; software:boolean; recovered:boolean; memoryLimit:number; compat:boolean;
   primarySub:number; secondarySub:number; subDelay:number; audioDelay:number;

@@ -252,7 +252,7 @@ const prismApi = {
       ipcRenderer.on('cinema:status',listener);
       return ()=>ipcRenderer.removeListener('cinema:status',listener);
     },
-    play: (url:string,title:string,start:number) => ipcRenderer.invoke('cinema:play',url,title,start),
+    play: (url:string,title:string,start:number,volume?:number,style?:string) => ipcRenderer.invoke('cinema:play',url,title,start,volume,style),
     control: (action:string) => ipcRenderer.invoke('cinema:control',action),
     close: () => ipcRenderer.invoke('cinema:close')
   },

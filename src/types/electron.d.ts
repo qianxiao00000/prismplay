@@ -197,7 +197,7 @@ export interface PrismApi {
     bounds:(rect:number[])=>void;
     onStatus: (cb:(status:import('@shared/types').CinemaStatus)=>void)=>()=>void;
     control: (action:string) => Promise<void>;
-    play: (url:string,title:string,start:number) => Promise<{ready:boolean;time:number;duration:number;ended:boolean;retryable?:boolean;error?:string}>;
+    play: (url:string,title:string,start:number,volume?:number,style?:string) => Promise<{ready:boolean;time:number;duration:number;ended:boolean;retryable?:boolean;error?:string}>;
     close: () => Promise<void>;
   };
   externalPlayer: {

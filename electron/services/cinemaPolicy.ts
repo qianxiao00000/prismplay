@@ -89,5 +89,20 @@ export function cinemaCommand(action:string){
   if(key==='sub-pos')return ['set_property',key,clamp(Math.round(v),0,100)];
   if(key==='deband')return ['set_property',key,v===1];
   if(key==='aid'||key==='sid'||key==='secondary-sid')return ['set_property',key,v===0?'no':clamp(Math.floor(v),1,100000)];
-  return ['set_property',key,key==='volume'?clamp(v,0,100):key==='sharpen'?clamp(v,0,1):clamp(v,-100,100)];
+  return ['set_property',key,key==='volume'?clamp(v,0,200):key==='sharpen'?clamp(v,0,1):clamp(v,-100,100)];
+}
+
+export function subtitleOptions(style: string):Record<string,string>{
+  const original=style==='original', contrast=style==='contrast';
+  return {
+    'sub-font':original?'sans-serif':'Microsoft YaHei UI',
+    'sub-font-size':original?'38':contrast?'35':'31',
+    'sub-color':original||contrast?'#FFFFFFFF':'#F5F4F5F7',
+    'sub-outline-color':original||contrast?'#FF000000':'#BD101216',
+    'sub-outline-size':original?'1.65':contrast?'2.1':'1.05',
+    'sub-shadow-offset':original?'0':'0.8',
+    'sub-back-color':'#80000000',
+    'sub-margin-y':original?'34':'42',
+    'sub-ass-override':original?'scale':'force'
+  };
 }

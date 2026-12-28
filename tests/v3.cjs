@@ -147,3 +147,27 @@ test('completed episode advances to next season, last episode replays, specials 
   assert.equal(viewingPlan({id:'r',episodes}, {...h,streamUrl:'2',episodeIndex:1}).next,false)
   assert.equal(viewingPlan({id:'r',episodes:[{seasonNumber:0}]}).season,0)
 })
+
+test('MPV subtitle styles and volume match the playback controls',()=>{
+  const {subtitleOptions}=require('../dist-electron/services/cinemaPolicy')
+  const soft=subtitleOptions('soft'),original=subtitleOptions('original')
+  assert.ok(+soft['sub-font-size']<+original['sub-font-size'])
+  assert.ok(+soft['sub-outline-size']<+subtitleOptions('contrast')['sub-outline-size'])
+  assert.equal(original['sub-ass-override'],'scale')
+  assert.deepEqual(subtitleOptions('unknown'),soft)
+  assert.deepEqual(cinemaCommand('volume:163'),['set_property','volume',163])
+})
+
+test('manual engine overrides take priority and native formats avoid web transcoding',()=>{
+  const {preferNative,resumeOffset}=require('../dist-electron/shared/networkPlayback')
+  for(const file of ['film.m2ts?token=x','4K','AV1','H.265','film.mkv','DTS']){
+    assert.equal(preferNative({},null,false,false,file),true)
+    assert.equal(preferNative({cinemaMotion:'rife'},'web',false,true,file),false)
+  }
+  assert.equal(preferNative({},null,false,false,'1080p.mp4'),false)
+  assert.equal(preferNative({},null,true,true,'4K'),false)
+  assert.equal(preferNative({cinemaEngine:'web'},'native',true,false,'1080p.mp4'),true)
+  assert.equal(resumeOffset(123.45,123.45),0)
+  assert.equal(resumeOffset(124.5,120),4.5)
+  assert.equal(resumeOffset(124.5,0),124.5)
+})

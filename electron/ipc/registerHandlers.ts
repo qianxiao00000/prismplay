@@ -136,10 +136,10 @@ export function registerIpcHandlers(controls: MainWindowControls) {
   ipcMain.on('cinema:bounds',(event,rect:number[])=>{
     if(controls.getWindow()?.webContents===event.sender)setCinemaBounds(rect);
   });
-  ipcMain.handle('cinema:play', (event, url:string, title:string, start:number) => {
+  ipcMain.handle('cinema:play', (event, url:string, title:string, start:number, volume?:number, style?:string) => {
     const parent = controls.getWindow();
     if (!parent || parent.webContents !== event.sender) throw Error('无效窗口');
-    return playCinema(parent, url, title, start, storeService.getSettings());
+    return playCinema(parent, url, title, start, storeService.getSettings(), volume, style);
   });
   ipcMain.handle('cinema:control', (event, action:string) => {
     if (controls.getWindow()?.webContents === event.sender) controlCinema(action);

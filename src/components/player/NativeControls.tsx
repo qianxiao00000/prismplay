@@ -1,5 +1,6 @@
+import {Transport} from './PlaybackControls';
 import React,{useEffect,useState} from 'react';
-import {ArrowLeft,ChevronRight,Expand,Minimize2,ListVideo,Pause,Play,RotateCcw,RotateCw,SkipForward,Volume2,VolumeX,X} from 'lucide-react';
+import {Play,ArrowLeft,ChevronRight,Expand,Minimize2,ListVideo,SkipForward,Volume2,VolumeX,X} from 'lucide-react';
 import type {CinemaStatus,RouteItem} from '@shared/types';
 import {CinemaPanel,CinemaTimeline} from './CinemaPanel';
 import {formatDuration} from '@/utils/format';
@@ -34,7 +35,7 @@ export function NativeControls({status:s,title,fullscreen,routes,routeIndex,epis
       <strong>{title}</strong>
       {episodes.length>1 && <span className="truncate">{episodes[episodeIndex]?.title}</span>}
       <span className="native-state" role="status">{!s?'正在打开…':s.buffering?'缓冲中…':s.paused?'已暂停':s.rife?'RIFE · '+Math.round(s.outputFps)+' fps':'原画'}</span>
-      <button onClick={switchEngine}>网页内核 <ChevronRight size={14}/></button>
+      <button onClick={switchEngine}>切换到网页内核 <ChevronRight size={14}/></button>
     </div>
     {s && <>
       <div className="native-time">
@@ -44,14 +45,10 @@ export function NativeControls({status:s,title,fullscreen,routes,routeIndex,epis
         <span className="native-buffer" title={'预读目标 '+s.target+' 秒'}>预读 {Math.floor(s.ahead)} 秒 · {(s.speed/1048576).toFixed(1)} MiB/s</span>
       </div>
       <div className="native-transport">
-        <button aria-label="后退 5 秒" title="后退 5 秒 (←)" onClick={()=>send('back')}><RotateCcw size={17}/>5</button>
-        <button className="main-play" title={s.paused?'继续播放':'暂停'} aria-label={s.paused?'继续播放':'暂停'} onClick={()=>send('toggle')}>
-          {s.paused?<Play size={19} fill="currentColor"/>:<Pause size={19} fill="currentColor"/>}
-        </button>
-        <button aria-label="前进 5 秒" title="前进 5 秒 (→)" onClick={()=>send('forward')}>5<RotateCw size={17}/></button>
+        <Transport playing={!s.paused} toggle={()=>send('toggle')} step={n=>send(n<0?'back':'forward')}/>
         {episodeIndex+1<episodes.length && <button title="下一集" aria-label="下一集" onClick={()=>jump(episodeIndex+1)}><SkipForward size={17}/></button>}
         <button title={s.muted?'取消静音 (M)':'静音 (M)'} aria-label="静音" aria-pressed={s.muted} onClick={()=>send('mute')}>{s.muted?<VolumeX size={18}/>:<Volume2 size={18}/>}</button>
-        <input className="native-volume" type="range" min="0" max="100" aria-label="音量" value={volume??Math.round(s.volume)}
+        <input className="native-volume" type="range" min="0" max="200" aria-label="音量" value={volume??Math.round(s.volume)}
           onChange={e=>{setVolume(+e.target.value);send('volume:'+e.target.value)}} onPointerUp={()=>setVolume(null)} onPointerCancel={()=>setVolume(null)} onBlur={()=>setVolume(null)} onKeyUp={()=>setVolume(null)}/>
         <div className="grow"/>
         <select aria-label="播放倍速" value={s.rate} onChange={e=>send('speed:'+e.target.value)}>

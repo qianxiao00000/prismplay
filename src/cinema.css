@@ -372,3 +372,16 @@ main > div:not(.bg-black,.detail-screen,.prism-page) {animation:arrive .2s ease-
   .picker-controls button,.rail-actions button{width:clamp(36px,1.8vw,56px);height:clamp(36px,1.8vw,56px)}
   .prism-content{gap:clamp(32px,1.8vw,62px)}
 }
+
+/* Native video sits above Chromium. Keep previews in the reserved control strip. */
+.native-preview{position:absolute;bottom:10px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;border:1px solid #ffffff24;background:#111720;color:#eef7ff;pointer-events:none;padding:3px 8px;border-radius:8px;height:39px;z-index:12}
+.native-preview img{width:60px;height:33px;object-fit:contain}
+.player-glass.native-controls{background:linear-gradient(145deg,#171e28f2,#0e131bf5);border-color:#d1e6ff1c;box-shadow:0 8px 28px #0004}
+.native-time input{touch-action:none}
+
+.shared-transport{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.player-glass .shared-transport button{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:34px;padding:0 7px;border-radius:12px;font-size:12px}
+.player-glass .shared-transport button:hover{background:#ffffff1c}
+.player-glass .shared-transport .main-play{width:36px;height:36px;border-radius:50%;background:#e2f4ff;color:#0a1620}
+.player-glass .shared-transport .main-play:hover{background:#9adfff}
+@media(max-width:760px){.shared-transport button:not(.main-play){display:none}}

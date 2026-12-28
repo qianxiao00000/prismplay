@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import Artplayer from 'artplayer';
 import Hls from 'hls.js';
-import {canPreheat,preferFast,hlsBudget} from '@shared/networkPlayback';
+import {canPreheat,preferFast,hlsBudget,controlsIdleMs,preferNative,resumeOffset} from '@shared/networkPlayback';
 import {
   Activity,
   ArrowLeft,
@@ -808,6 +808,8 @@ export const Player: React.FC = () => {
   const [transcript,setTranscript] = useState(false);
   const [lineFilter,setLineFilter] = useState('');
   const [nativeStatus,setNativeStatus]=useState<import('@shared/types').CinemaStatus | null>(null);
+  const latestVolume=useRef(volumePercent);
+  useEffect(()=>{latestVolume.current=volumePercent},[volumePercent]);
   const checkpoint=useRef(0);
   const lastPaused=useRef(false);
   const allowNext=useRef(false);
@@ -817,6 +819,7 @@ export const Player: React.FC = () => {
       checkpoint.current=Date.now();
       progressWriter.current(status.time,status.duration);
     }
+    latestVolume.current=status.muted?0:status.volume;
     lastPaused.current=status.paused;
     resumeTimeRef.current=status.time;
     nativePosition.current=status.time;
@@ -827,12 +830,36 @@ export const Player: React.FC = () => {
   useEffect(()=>{if(!nativeOpen)setNativePanel(null)},[nativeOpen]);
   const videoArea=useRef<HTMLDivElement>(null);
   const bar=useRef<HTMLDivElement>(null);
+  const [nativeIdle,setNativeIdle]=useState(false);
+  const [webHover,setWebHover]=useState(false);
+  const [overBar,setOverBar]=useState(false);
+  const canHideBar=nativeOpen && !!nativeStatus?.embedded && !nativeStatus.paused &&
+    !nativeStatus.buffering && !nativePanel && !overBar;
+  const hideBar=canHideBar && nativeIdle;
+  useEffect(()=>{
+    if(!nativeOpen)setOverBar(false);
+    let timer:number|undefined;
+    const wake=()=>{
+      setNativeIdle(false);
+      window.clearTimeout(timer);
+      if(canHideBar)timer=window.setTimeout(()=>setNativeIdle(true),controlsIdleMs);
+    };
+    wake();
+    if(!canHideBar)return;
+    window.addEventListener('keydown',wake);
+    window.addEventListener('pointermove',wake);
+    return ()=>{
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown',wake);
+      window.removeEventListener('pointermove',wake);
+    };
+  },[nativeOpen,canHideBar,nativeStatus?.pointerActivity,isFullscreen]);
   React.useLayoutEffect(()=>{
     const area=videoArea.current, controls=bar.current;
     if(!nativeOpen||!area||!controls)return;
     const sync=()=>{
       const bounds=area.getBoundingClientRect();
-      const bottom=controls.getBoundingClientRect().top-10;
+      const bottom=hideBar?bounds.bottom:controls.getBoundingClientRect().top-10;
       const drawer=controls.querySelector('.native-drawer');
       const right=drawer?drawer.getBoundingClientRect().left-10:bounds.right;
       const rect=[bounds.left,bounds.top,right-bounds.left,bottom-bounds.top];
@@ -843,13 +870,13 @@ export const Player: React.FC = () => {
     window.addEventListener('resize',sync);
     sync();
     return ()=>{observer.disconnect();window.removeEventListener('resize',sync)};
-  },[nativeOpen,nativePanel,!!nativeStatus]);
+  },[nativeOpen,nativePanel,!!nativeStatus,hideBar]);
   const [override,setOverride] = useState<'web'|'native'|null>(null);
+  const [engineAttempt,retryNative]=React.useReducer((i:number)=>i+1,0);
   const [hdrUrl,setHdrUrl]=useState('');
   const fastStart=!settings.cinemaLockOriginal && preferFast(settings.quarkStartMode,!!currentEpisode?.isWebDav,currentRoute?.sourceName||'',currentEpisode?.url||'');
-  const nativeWanted = override ? override === 'native' : settings.cinemaEngine === 'native' || (settings.cinemaMotion==='rife' && settings.cinemaEngine!=='web') ||
-    (settings.cinemaEngine !== 'web' && !fastStart &&
-    (hdrUrl === currentEpisode?.url || /2160|4k|dolby|dovi|\bdv\b|hdr|hevc|h265|h\.265|\.mkv/i.test([activePlayback?.title,currentEpisode?.url,currentEpisode?.specs?.join(' ')].join(' '))));
+  const nativeWanted=preferNative(settings,override,fastStart,!!hdrUrl && hdrUrl===currentEpisode?.url,
+    [activePlayback?.title,currentEpisode?.url,currentEpisode?.specs?.join(' ')].join(' '));
   const progressWriter = useRef(saveProgressNow);
   progressWriter.current = saveProgressNow;
   const warmRetry=useRef({key:'',attempts:0,after:0});
@@ -914,13 +941,16 @@ export const Player: React.FC = () => {
         checkpoint.current=Date.now();
         nativePosition.current=null;
         setNativeStatus(null);
+        setWebHover(false);
+        setShowSidePanel(false);
+        setShowControlMenu(false);
         setNativeOpen(true);
         setResolvedPlayUrl('');
         try {
           const target = isWebDav ? await window.prismApi.webdav.getPlayUrl(sourceId,rawUrl) : rawUrl;
           if (cancelled) return;
           const title=activePlayback?.title || 'PrismPlay';
-          let result=await window.prismApi.cinema.play(target,title,resumeTimeRef.current);
+          let result=await window.prismApi.cinema.play(target,title,resumeTimeRef.current,latestVolume.current,localStorage.getItem('prism.subStyle')||'soft');
           if(cancelled)return;
           if(result.retryable){
             resumeTimeRef.current=result.time;
@@ -929,7 +959,7 @@ export const Player: React.FC = () => {
             showToast('读取中断，正在从上次位置恢复原画播放','warning');
             const renewed=isWebDav ? await window.prismApi.webdav.getPlayUrl(sourceId,rawUrl) : target;
             if(cancelled)return;
-            result=await window.prismApi.cinema.play(renewed,title,result.time);
+            result=await window.prismApi.cinema.play(renewed,title,result.time,latestVolume.current,localStorage.getItem('prism.subStyle')||'soft');
             if(cancelled)return;
           }
           if(result.ready && !result.error){
@@ -959,7 +989,7 @@ export const Player: React.FC = () => {
         return;
       }
 
-      const startAt = resumeTimeRef.current > 2 ? resumeTimeRef.current : 0;
+      const startAt = resumeTimeRef.current > 0 ? resumeTimeRef.current : 0;
 
       if (fastStart) {
         try {
@@ -1097,7 +1127,7 @@ export const Player: React.FC = () => {
       if(nativeWanted) void window.prismApi?.cinema?.close();
       cancelled = true;
     };
-  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, fastStart, sources, nativeWanted]);
+  }, [currentEpisode?.url, currentEpisode?.isWebDav, currentEpisode?.sourceId, currentRoute?.sourceId, currentRoute?.sourceName, fastStart, sources, nativeWanted,engineAttempt]);
 
   // 方案 A：切换夸克官方云端极速流畅流 (m3u8) 或切回原盘直连
   const isQuarkSource = useMemo(() => {
@@ -1715,8 +1745,8 @@ export const Player: React.FC = () => {
         setActiveAudioTrackId(null);
       }
 
-      const targetStart = resumeTimeRef.current;
-      if (targetStart > 2 && video.duration && targetStart < video.duration - 5) {
+      const targetStart = resumeOffset(resumeTimeRef.current,useTranscodeRef.current?transcodeStartRef.current:0);
+      if (targetStart > 0 && video.duration && targetStart < video.duration) {
         video.currentTime = targetStart;
       } else if (pref.skipIntroSec > 0 && targetStart <= 2) {
         // 记忆有片头跳过秒数时可自动跳过或提示
@@ -2335,10 +2365,10 @@ export const Player: React.FC = () => {
 
   const effectiveDuration =
     useTranscode && probedDuration > 0 ? probedDuration : duration;
-  // P1 修复：窗口模式与全屏模式一致，播放时静止 2.5s 自动隐藏顶栏与底栏，仅在移动鼠标/暂停/打开浮层时显现
+  // P1 修复：窗口模式与全屏模式一致，播放时静止 3s 自动隐藏顶栏与底栏，仅在移动鼠标/暂停/打开浮层时显现
   const controlsVisible =
     !isMiniMode &&
-    (!uiIdleHidden || !isPlaying || activePopover !== 'none' || showControlMenu || showQuarkQualityMenu);
+    (webHover || showSidePanel || !uiIdleHidden || !isPlaying || activePopover !== 'none' || showControlMenu || showQuarkQualityMenu);
   const subtitleBottomOffset = isMiniMode
     ? 18
     : controlsVisible
@@ -2358,7 +2388,9 @@ export const Player: React.FC = () => {
           <p className="text-zinc-300">{!nativeStatus?'正在启动原画播放…':nativeStatus.buffering?'正在缓冲…':nativeStatus.paused?'已暂停':'正在独立窗口播放'}</p>
         </div>
         </>}
-        <div ref={bar} className="player-glass native-controls">
+        <div ref={bar} className="player-glass native-controls"
+          style={{visibility:hideBar?'hidden':'visible'}}
+          onPointerEnter={()=>setOverBar(true)} onPointerLeave={()=>setOverBar(false)}>
           <NativeControls title={activePlayback.title} status={nativeStatus} fullscreen={isFullscreen}
             routes={routes} episodeIndex={episodeIndex} routeIndex={routeIndex}
             panel={nativePanel} setPanel={setNativePanel} changeRoute={handleSelectRoute}
@@ -2371,7 +2403,17 @@ export const Player: React.FC = () => {
               setEpisodeIndex(index);
             }}
             back={()=>{if(nativeStatus)progressWriter.current(nativeStatus.time,nativeStatus.duration);navigate(-1)}}
-            switchEngine={()=>{nativePosition.current=null;setNativeOpen(false);setOverride('web')}}/>
+            switchEngine={()=>{
+              if(nativeStatus){
+                resumeTimeRef.current=nativeStatus.time;
+                setVolumePercent(nativeStatus.muted?0:nativeStatus.volume);
+                if(nativeStatus.volume>0)lastNonZeroVolumeRef.current=nativeStatus.volume;
+              }
+              nativePosition.current=null;
+              setNativeOpen(false);
+              setOverride('web');
+              resetFullscreenIdle();
+            }}/>
         </div>
       </div>}
       {transcript && <aside className="absolute inset-y-0 right-0 z-[100] w-80 max-w-full bg-zinc-950/95 text-zinc-200 p-4 overflow-y-auto">
@@ -2556,12 +2598,13 @@ export const Player: React.FC = () => {
               </button>
 
               {!!subtitleCues.length && <button className="text-xs px-2" onClick={()=>setTranscript(true)}>台词</button>}
-              <button className="text-xs text-sky-200 px-2 py-2" title="使用 MPV 原画窗口播放" onClick={()=>{
-                resumeTimeRef.current=currentTime;
-                artRef.current?.video.pause();
-                if(nativeWanted) {setOverride('web');window.setTimeout(()=>setOverride('native'),100);}
+              <button className="text-xs text-sky-200 px-2 py-2" title="使用 MPV 原画内核播放" onClick={()=>{
+                const video=artRef.current?.video;
+                resumeTimeRef.current=video?(useTranscodeRef.current?transcodeStartRef.current:0)+video.currentTime:currentTime;
+                video?.pause();
+                if(nativeWanted) retryNative();
                 else setOverride('native');
-              }}>MPV</button>
+              }}>切换到 MPV</button>
               <button
                 onClick={() => void handleLaunchExternalPlayer()}
                 title="用外部播放器打开（PotPlayer / MPV / VLC，支持杜比/DTS 音频与 MKV 内封字幕）"
@@ -2743,6 +2786,7 @@ export const Player: React.FC = () => {
         {/* 原生统一影院播放控制栏（高对比发光进度条 + 倍速/字幕/音轨/全屏） */}
         {!isMiniMode && (
           <PlayerControlBar
+            onHoverBar={active=>{setWebHover(active);resetFullscreenIdle()}}
             videoRef={artRef}
             sourceKey={resolvedPlayUrl}
             timelineOffset={useTranscode ? transcodeStartSec : 0}

@@ -19,3 +19,16 @@ export function hlsBudget(s:AppSettings){
   return {maxBufferLength:Math.min(seconds,120),maxMaxBufferLength:seconds,
     backBufferLength:Math.max(0,Math.min(back,120)),maxBufferSize:mib*1048576};
 }
+
+export const controlsIdleMs=3000;
+export function preferNative(settings:AppSettings, manual:'native'|'web'|null,fast:boolean,hdr:boolean,description:string){
+  const engine=manual??settings.cinemaEngine;
+  if(engine==='native'||engine==='web')return engine==='native';
+  if(settings.cinemaMotion==='rife')return true;
+  if(fast)return false;
+  return hdr||/2160|4k|dolby|dovi|\bdv\b|hdr|hevc|h\.?265|av1|av01|eac3|truehd|dts|\.(mkv|m2ts|ts|avi|flv|wmv|vob)(?:$|[? #])/i.test(description);
+}
+
+export function resumeOffset(position:number,streamStart:number){
+  return Number.isFinite(position-streamStart)?Math.max(0,position-streamStart):0;
+}

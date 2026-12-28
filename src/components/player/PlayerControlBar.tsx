@@ -1,3 +1,4 @@
+import {Transport,BufferRanges} from './PlaybackControls';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
@@ -10,11 +11,7 @@ import {
   Maximize,
   Minimize,
   Minimize2,
-  Pause,
-  Play,
   Ratio,
-  RotateCcw,
-  RotateCw,
   Search,
   SkipBack,
   SkipForward,
@@ -38,6 +35,7 @@ import { EmbeddedTrackInfo } from './SubtitleVideoMenu';
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 
 export interface PlayerControlBarProps {
+  onHoverBar:(active:boolean)=>void;
   visible: boolean;
   isPlaying: boolean;
   videoRef: React.RefObject<{video:HTMLVideoElement}>;
@@ -119,7 +117,7 @@ const ASPECT_LABELS: Record<MediaPreference['aspectRatio'], string> = {
 };
 
 export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
-  visible,
+  visible,onHoverBar,
   isPlaying,
   currentTime, videoRef, sourceKey, timelineOffset,
   duration,
@@ -240,8 +238,11 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   const displayTime = dragging ? dragSec : Math.max(0, currentTime);
   const progressPct =
     safeDuration > 0 ? Math.min(100, Math.max(0, (displayTime / safeDuration) * 100)) : 0;
-  const bufferedPct =
-    safeDuration > 0 ? Math.min(100, Math.max(0, (bufferedSec / safeDuration) * 100)) : 0;
+  const ranges:{start:number;end:number}[]=[];
+  const buffered=videoRef.current?.video?.buffered;
+  if(buffered)for(let i=0;i<buffered.length;i++){
+    ranges.push({start:timelineOffset+buffered.start(i),end:timelineOffset+buffered.end(i)});
+  }else if(bufferedSec>currentTime)ranges.push({start:currentTime,end:bufferedSec});
 
   const calcSecFromClientX = (clientX: number): { ratio: number; sec: number } => {
     const el = barRef.current;
@@ -283,6 +284,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
 
   return (
     <div
+      onPointerEnter={()=>onHoverBar(true)} onPointerLeave={()=>onHoverBar(false)}
       className={`player-glass transition-opacity duration-250 select-none ${
         visible ? 'opacity-100' : 'opacity-0 pointer-events-none'
       }`}
@@ -821,10 +823,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
           }`}
         >
           {/* 缓冲进度 */}
-          <div
-            className="absolute left-0 top-0 bottom-0 rounded-full bg-white/45 pointer-events-none"
-            style={{ width: `${bufferedPct}%` }}
-          />
+          <BufferRanges ranges={ranges} duration={safeDuration}/>
           {/* A-B 循环区间高亮 */}
           {abLoop && abLoop.a !== null && safeDuration > 0 && (
             <div
@@ -870,17 +869,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
       <div className="flex items-center justify-between gap-2">
         {/* 左侧：播放控制 + 时间戳 + 音量滑块 */}
         <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            onClick={onTogglePlay}
-            title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
-            className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
-          >
-            {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" />
-            ) : (
-              <Play className="w-4 h-4 fill-current ml-0.5" />
-            )}
-          </button>
+          <Transport playing={isPlaying} toggle={onTogglePlay} step={onStepSeek}/>
 
           {hasPrevEpisode && (
             <button
@@ -902,21 +891,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
             </button>
           )}
 
-          <button
-            onClick={() => onStepSeek(-10)}
-            title="后退 10 秒 (← 为 5 秒)"
-            className="w-8 h-8 rounded-lg hover:bg-white/15 text-zinc-200 hover:text-white hidden sm:flex items-center justify-center transition-colors shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
 
-          <button
-            onClick={() => onStepSeek(10)}
-            title="快进 10 秒 (→ 为 5 秒)"
-            className="w-8 h-8 rounded-lg hover:bg-white/15 text-zinc-200 hover:text-white hidden sm:flex items-center justify-center transition-colors shrink-0"
-          >
-            <RotateCw className="w-3.5 h-3.5" />
-          </button>
 
           {/* 高对比时间显示（点击可切换总时长 / 剩余时长） */}
           <button
@@ -1029,7 +1004,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
               onChangePopover('none');
               onToggleAdvancedMenu();
             }}
-            title="画质滤镜、字幕样式、音频增强与睡眠定时"
+            aria-label="播放设置" title="播放设置 · 画面、字幕、音轨与定时"
             className="w-8 h-8 rounded-lg text-zinc-200 hover:bg-white/15 hover:text-white flex items-center justify-center transition-colors"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
